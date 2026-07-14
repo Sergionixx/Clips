@@ -102,17 +102,27 @@ async def process_video_task(
             try:
                 job_try = int(ctx.get("job_try", 1))
                 max_tries = int(getattr(WorkerSettings, "max_tries", 3))
+                message = str(e)
+                if any(token in message.lower() for token in ("quota", "insufficient_quota", "rate limit", "resource_exhausted")):
+                    await progress.update(
+                        0,
+                        f"Cuota agotada, reintentando ({job_try}/{max_tries})...",
+                        "processing",
+                    )
                 if job_try >= max_tries:
                     payload = {
                         "task_id": task_id,
-                        "error": str(e),
+                        "error": message,
                         "tries": job_try,
                     }
                     await ctx["redis"].set(
                         f"dead_letter:{task_id}", json.dumps(payload)
                     )
                     await ctx["redis"].sadd("tasks:dead_letter", task_id)
-                    await progress.error("Task failed permanently after retries")
+                    await progress.error(f"Tarea detenida tras reintentos: {message}")
+                    await task_service.task_repo.update_task_status(
+                        db, task_id, "error", progress=0, progress_message=message
+                    )
             except Exception:
                 logger.exception("Failed to persist dead-letter payload")
             # Error will be caught by arq and task status will be updated
@@ -128,7 +138,8 @@ class WorkerSettings:
     config = Config()
 
     # Functions to run
-    functions = [process_video_task]
+    from .export_video import export_video_task
+    functions = [process_video_task, export_video_task]
     queue_name = "supoclip_tasks"
 
     # Redis settings from environment
@@ -137,9 +148,9 @@ class WorkerSettings:
     )
 
     # Retry settings
-    max_tries = 3  # Retry failed jobs up to 3 times
+    max_tries = 10  # Retry failed jobs up to 10 times
     job_timeout = 10800  # 3 hour timeout for video processing
 
     # Worker pool settings
-    max_jobs = 4  # Process up to 4 jobs simultaneously
+    max_jobs = 1  # Keep a single active job so the queue reflects real backlog
     cron_jobs = []

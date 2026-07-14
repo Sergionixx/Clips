@@ -1,4 +1,4 @@
-"""
+﻿"""
 Video service - handles video processing business logic.
 """
 
@@ -409,7 +409,7 @@ class VideoService:
                     video_path, processing_mode=processing_mode
                 )
 
-            # Step 3: AI analysis
+            if not transcript or len(transcript.strip()) < 10:raise Exception("Sin voces detectadas: El video no contiene suficientes diálogos para generar clips.")# Step 3: AI analysis
             if should_cancel and await should_cancel():
                 raise Exception("Task cancelled")
 

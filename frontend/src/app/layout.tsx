@@ -7,6 +7,8 @@ import { Toaster } from "@/components/ui/sonner";
 import { TooltipProvider } from "@/components/ui/tooltip";
 import { FeedbackButton } from "@/components/feedback-button";
 
+import { ThemeProvider } from "@/components/theme-provider";
+
 const defaultMetadataBase = "http://localhost:3107";
 
 function getMetadataBase() {
@@ -64,7 +66,7 @@ export default function RootLayout({
   children: React.ReactNode;
 }>) {
   return (
-    <html lang="en">
+    <html lang="en" suppressHydrationWarning>
       <head>
         {isDataFastEnabled ? (
           <>
@@ -86,13 +88,20 @@ export default function RootLayout({
           </>
         ) : null}
       </head>
-      <body className={`${geistSans.variable} ${geistMono.variable} ${syne.variable} antialiased`}>
-        <TooltipProvider>
-          {children}
-          <DataFastIdentity />
-          <FeedbackButton />
-          <Toaster />
-        </TooltipProvider>
+      <body className={`${geistSans.variable} ${geistMono.variable} ${syne.variable} antialiased min-h-screen bg-background font-sans`}>
+        <ThemeProvider
+          attribute="class"
+          defaultTheme="system"
+          enableSystem
+          disableTransitionOnChange
+        >
+          <TooltipProvider>
+            {children}
+            <DataFastIdentity />
+            <FeedbackButton />
+            <Toaster />
+          </TooltipProvider>
+        </ThemeProvider>
       </body>
     </html>
   );

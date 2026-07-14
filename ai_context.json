@@ -1,0 +1,79 @@
+{
+  "project_name": "SupoClip",
+  "description": "Herramienta automática para convertir videos largos en clips virales (formato 9:16) para TikTok, Reels y Shorts.",
+  "tech_stack": {
+    "backend": [
+      "Python 3.11",
+      "FastAPI",
+      "SQLAlchemy",
+      "PostgreSQL",
+      "Redis (para colas de tareas con Arq)",
+      "ffmpeg (procesamiento de video)",
+      "yt-dlp / Apify (descarga de YouTube)"
+    ],
+    "frontend": [
+      "Next.js (App Router)",
+      "React",
+      "TailwindCSS",
+      "TypeScript",
+      "Lucide React (iconos)"
+    ],
+    "ai_providers": [
+      "Transcripción: AssemblyAI (API) o Faster-Whisper (Local/Gratis)",
+      "Análisis (LLM): Google Gemini, OpenAI, Anthropic, u Ollama (Local)"
+    ],
+    "infrastructure": "Docker Compose (backend, frontend, postgres, redis, worker, mcp)"
+  },
+  "architecture_flow": {
+    "1_ingestion": "El usuario envía una URL de YouTube o sube un video. yt-dlp o Apify lo descargan.",
+    "2_transcription": "Se extrae el audio y se transcribe (con timestamps por palabra) usando AssemblyAI o Whisper.",
+    "3_analysis": "El LLM analiza la transcripción, identifica momentos clave ('hooks') y define segmentos virales (15-60 segundos).",
+    "4_processing": "Ffmpeg recorta el video, hace un crop dinámico a 9:16, y genera un archivo .ass para quemar los subtítulos animados (OpusClip style).",
+    "5_delivery": "El frontend muestra los clips, permite editarlos (recortar, cambiar posición de subtítulos) y exportarlos."
+  },
+  "recent_learnings_and_fixes": [
+    {
+      "issue": "Doble quemado de subtítulos (Double-burn)",
+      "solution": "Se actualizó `backend/src/services/task_service.py` (función `update_clip_captions`) para que al editar un clip, se re-extraiga directamente del *video fuente original* (`task.source_video_path`), evitando renderizar sobre un clip que ya tenía subtítulos quemados."
+    },
+    {
+      "feature": "Control de posición de subtítulos",
+      "implementation": "El frontend (`app/tasks/[id]/edit/page.tsx`) envía la posición ('top', 'center', 'bottom') en la petición PATCH. El backend (`video_utils.py` -> `build_assemblyai_ass_subtitles`) mapea esto a coordenadas `pos_y` (0.18, 0.52, 0.82) para ffmpeg."
+    },
+    {
+      "feature": "Resaltado de palabras (Highlight words)",
+      "implementation": "El usuario puede hacer click en palabras del editor para resaltarlas en amarillo. Se envía en el array `highlight_words` al backend, que las fuerza al color de énfasis en el archivo .ass."
+    },
+    {
+      "issue": "Errores de Docker/Worker",
+      "solution": "Los cambios en Python a veces requieren reiniciar el worker (`docker compose restart worker`) además del backend para que tomen efecto, ya que el worker procesa el video en segundo plano."
+    }
+  ],
+  "key_files": {
+    "backend_video_processing": "backend/src/video_utils.py (contiene la lógica de ffmpeg y generación de ASS)",
+    "backend_task_service": "backend/src/services/task_service.py (gestiona la actualización y estado de los clips)",
+    "frontend_clip_editor": "frontend/src/app/tasks/[id]/edit/page.tsx (interfaz Studio para editar clips, subtítulos, FX)",
+    "ai_logic": "backend/src/ai.py (prompts y llamadas al LLM para encontrar clips virales)"
+  },
+  "current_status_and_next_steps": {
+    "status": "La edición de posición de subtítulos y el fix del doble-burn están implementados y el backend está funcionando (HTTP 200).",
+    "pending_features_requested_by_user": [
+      "Hacer que los títulos generados por IA sean siempre en Español (Automático).",
+      "Separar visualmente los videos completados de los 'queued/processing' en el frontend.",
+      "Límite de la cola de Top-N (Mostrar solo las 50 tareas más recientes).",
+      "Poder borrar videos de la cola."
+    ]
+  },
+  "code_snippets": {
+    "backend\\src\\utils\\async_helpers.py": "\"\"\"\nHelper functions for properly running synchronous operations in async context.\n\"\"\"\nimport asyncio\nfrom functools import wraps\nfrom typing import Callable, TypeVar, Any\nimport logging\n\nlogger = logging.getLogger(__name__)\n\nT = TypeVar('T')\n\nasync def run_in_thread(func: Callable[..., T], *args: Any, **kwargs: Any) -> T:\n    \"\"\"\n    Run a synchronous function in a thread pool to avoid blocking the event loop.\n\n    This should be used for any I/O-bound or CPU-bound sync operations like:\n    - Video processing\n    - File operations\n    - YouTube downloads\n    - Transcript generation\n    \"\"\"\n    try:\n        return await asyncio.to_thread(func, *args, **kwargs)\n    except Exception as e:\n        logger.error(f\"Error running {func.__name__} in thread: {e}\")\n        raise\n\n\ndef async_wrap(func: Callable[..., T]) -> Callable[..., Any]:\n    \"\"\"\n    Decorator to automatically wrap synchronous functions to run in thread pool.\n\n    Usage:\n        @async_wrap\n        def my_sync_function(arg1, arg2):\n            # ... blocking operations ...\n            return result\n\n        # Can now be awaited:\n        result = await my_sync_function(arg1, arg2)\n    \"\"\"\n    @wraps(func)\n    async def wrapper(*args: Any, **kwargs: Any) -> T:\n        return await run_in_thread(func, *args, **kwargs)\n\n    return wrapper\n",
+    "backend\\src\\utils\\__init__.py": "",
+    "frontend\\src\\server\\backend-api.ts": "import { buildBackendAuthHeaders } from \"@/lib/backend-auth\";\n\nexport const DEFAULT_FORWARDED_HEADERS = [\n  \"accept-ranges\",\n  \"cache-control\",\n  \"content-length\",\n  \"content-range\",\n  \"content-disposition\",\n  \"content-type\",\n  \"etag\",\n  \"last-modified\",\n  \"x-trace-id\",\n] as const;\n\nexport function getBackendApiBaseUrl() {\n  const apiUrl =\n    process.env.BACKEND_INTERNAL_URL ||\n    process.env.NEXT_PUBLIC_API_URL ||\n    \"http://localhost:8000\";\n\n  return apiUrl.replace(/\\/$/, \"\");\n}\n\nexport function buildBackendUrl(path: string) {\n  return `${getBackendApiBaseUrl()}${path.startsWith(\"/\") ? path : `/${path}`}`;\n}\n\nexport async function fetchBackend(\n  path: string,\n  init: RequestInit & {\n    userId?: string;\n    extraHeaders?: HeadersInit;\n  } = {},\n) {\n  const { userId, extraHeaders, headers, ...rest } = init;\n\n  return fetch(buildBackendUrl(path), {\n    ...rest,\n    headers: {\n      ...(userId ? buildBackendAuthHeaders(userId) : {}),\n      ...(headers ?? {}),\n      ...(extraHeaders ?? {}),\n    },\n  });\n}\n\nexport function createProxyResponse(\n  upstream: Response,\n  forwardedHeaders: readonly string[] = DEFAULT_FORWARDED_HEADERS,\n) {\n  const responseHeaders = new Headers();\n  for (const headerName of forwardedHeaders) {\n    const value = upstream.headers.get(headerName);\n    if (value) {\n      responseHeaders.set(headerName, value);\n    }\n  }\n\n  return new Response(upstream.body, {\n    status: upstream.status,\n    headers: responseHeaders,\n  });\n}\n\nexport async function createTextProxyResponse(\n  upstream: Response,\n  contentTypeFallback = \"application/json\",\n) {\n  const body = await upstream.text();\n  return new Response(body, {\n    status: upstream.status,\n    headers: {\n      \"Content-Type\": upstream.headers.get(\"content-type\") || contentTypeFallback,\n      ...(upstream.headers.get(\"x-trace-id\")\n        ? { \"x-trace-id\": upstream.headers.get(\"x-trace-id\") as string }\n        : {}),\n    },\n  });\n}\n",
+    "frontend\\src\\server\\billing-plans.ts": "import type { BillingPlanId } from \"@/lib/billing-plans\";\n\nexport type ServerBillingPlan = {\n  id: BillingPlanId;\n  priceId: string | null;\n};\n\nexport function getServerBillingPlans(): ServerBillingPlan[] {\n  return [\n    {\n      id: \"pro\",\n      priceId: process.env.STRIPE_PRO_PRICE_ID || process.env.STRIPE_PRICE_ID || null,\n    },\n    {\n      id: \"scale\",\n      priceId: process.env.STRIPE_SCALE_PRICE_ID || null,\n    },\n  ];\n}\n\nexport function getServerBillingPlan(planId: string): ServerBillingPlan | null {\n  return getServerBillingPlans().find((plan) => plan.id === planId) || null;\n}\n\nexport function getPlanIdForStripePrice(priceId: string | null | undefined): BillingPlanId | null {\n  if (!priceId) {\n    return null;\n  }\n\n  const plan = getServerBillingPlans().find((candidate) => candidate.priceId === priceId);\n  return plan?.id || null;\n}\n\nexport function hasAnyConfiguredStripePrice(): boolean {\n  return getServerBillingPlans().some((plan) => Boolean(plan.priceId));\n}\n",
+    "frontend\\src\\server\\prisma.ts": "import prisma from \"@/lib/prisma\";\n\nexport function getPrismaClient() {\n  return prisma;\n}\n",
+    "frontend\\src\\server\\session.ts": "import { headers } from \"next/headers\";\n\nimport { auth } from \"@/lib/auth\";\n\nexport async function getServerSession() {\n  return auth.api.getSession({ headers: await headers() });\n}\n",
+    "frontend\\src\\server\\stripe.ts": "import { getStripeClient } from \"@/lib/stripe\";\n\nexport function getServerStripeClient() {\n  return getStripeClient();\n}\n"
+  },
+  "recent_changes": [
+    "Added manual local video ingestion pipeline via Docker copy to /app/uploads/uploads and JobQueue re-enqueue script."
+  ]
+}

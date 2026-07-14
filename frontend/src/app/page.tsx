@@ -21,6 +21,7 @@ import Image from "next/image";
 import { ArrowRight, Youtube, CheckCircle, AlertCircle, Loader2, Palette, Type, Paintbrush, Film, Sparkles, Upload, Monitor, Menu, X, LogOut, List, Shield, Settings } from "lucide-react";
 import { Switch } from "@/components/ui/switch";
 import LandingPage from "@/components/landing-page";
+import { ThemeToggle } from "@/components/theme-toggle";
 import { isLandingOnlyModeEnabled } from "@/lib/app-flags";
 
 interface LatestTask {
@@ -535,7 +536,7 @@ export default function Home() {
         body: JSON.stringify({
           source: {
             url: videoUrl,
-            title: null
+            title: fileRef.current?.name || null
           },
           font_options: {
             font_family: fontFamily,
@@ -598,7 +599,7 @@ export default function Home() {
 
   if (isPending) {
     return (
-      <div className="min-h-screen bg-white flex items-center justify-center p-4">
+      <div className="min-h-screen bg-background flex items-center justify-center p-4">
         <div className="space-y-4">
           <Skeleton className="h-4 w-32 mx-auto" />
           <Skeleton className="h-4 w-48 mx-auto" />
@@ -613,9 +614,9 @@ export default function Home() {
   }
 
   return (
-    <div className="min-h-screen bg-white">
+    <div className="min-h-screen bg-background">
       {/* Header */}
-      <div className="border-b bg-white relative">
+      <div className="border-b bg-background relative">
         <div className="max-w-7xl mx-auto px-4 py-4">
           <div className="flex justify-between items-center">
             <div className="flex items-center gap-3">
@@ -626,7 +627,7 @@ export default function Home() {
                 height={24}
                 className="rounded-lg"
               />
-              <h1 className="text-xl font-bold text-black">SupoClip</h1>
+              <h1 className="text-xl font-bold text-foreground">SupoClip</h1>
             </div>
 
             {/* Desktop nav */}
@@ -682,19 +683,20 @@ export default function Home() {
                   </Button>
                 </Link>
               )}
+              <ThemeToggle />
               <Button variant="outline" size="sm" onClick={handleSignOut}>
                 Sign Out
               </Button>
-              <Link href="/settings" className="flex items-center gap-3 hover:bg-gray-50 rounded-lg px-3 py-2 transition-colors cursor-pointer">
+              <Link href="/settings" className="flex items-center gap-3 hover:bg-muted/50 rounded-lg px-3 py-2 transition-colors cursor-pointer">
                 <Avatar className="w-8 h-8">
                   <AvatarImage src={session.user.image || ""} />
-                  <AvatarFallback className="bg-gray-100 text-black text-sm">
+                  <AvatarFallback className="bg-muted text-foreground text-sm">
                     {session.user.name?.charAt(0) || session.user.email?.charAt(0) || "U"}
                   </AvatarFallback>
                 </Avatar>
                 <div className="hidden sm:block">
-                  <p className="text-sm font-medium text-black">{session.user.name}</p>
-                  <p className="text-xs text-gray-500">{session.user.email}</p>
+                  <p className="text-sm font-medium text-foreground">{session.user.name}</p>
+                  <p className="text-xs text-muted-foreground">{session.user.email}</p>
                 </div>
               </Link>
             </div>
@@ -729,23 +731,23 @@ export default function Home() {
 
         {/* Mobile menu dropdown */}
         {mobileMenuOpen && (
-          <div className="md:hidden border-t bg-white absolute left-0 right-0 z-50 shadow-lg">
+          <div className="md:hidden border-t bg-background absolute left-0 right-0 z-50 shadow-lg">
             <div className="px-4 py-3 space-y-1">
               {/* User info */}
               <Link
                 href="/settings"
                 onClick={() => setMobileMenuOpen(false)}
-                className="flex items-center gap-3 rounded-lg px-3 py-2.5 hover:bg-gray-50 transition-colors"
+                className="flex items-center gap-3 rounded-lg px-3 py-2.5 hover:bg-muted/50 transition-colors"
               >
                 <Avatar className="w-8 h-8">
                   <AvatarImage src={session.user.image || ""} />
-                  <AvatarFallback className="bg-gray-100 text-black text-sm">
+                  <AvatarFallback className="bg-muted text-foreground text-sm">
                     {session.user.name?.charAt(0) || session.user.email?.charAt(0) || "U"}
                   </AvatarFallback>
                 </Avatar>
                 <div className="min-w-0">
-                  <p className="text-sm font-medium text-black truncate">{session.user.name}</p>
-                  <p className="text-xs text-gray-500 truncate">{session.user.email}</p>
+                  <p className="text-sm font-medium text-foreground truncate">{session.user.name}</p>
+                  <p className="text-xs text-muted-foreground truncate">{session.user.email}</p>
                 </div>
               </Link>
 
@@ -835,8 +837,16 @@ export default function Home() {
           <Link href={`/tasks/${latestTask.id}`} className="block mb-8">
             <div className="flex items-center justify-between p-4 rounded-xl border border-stone-200 bg-stone-50/50 hover:bg-stone-50 transition-colors group">
               <div className="flex items-center gap-4 min-w-0">
-                <div className="flex-shrink-0 w-10 h-10 rounded-lg bg-stone-900 flex items-center justify-center">
-                  <Film className="w-5 h-5 text-white" />
+                <div className="relative flex-shrink-0 w-12 h-16 rounded-lg bg-stone-900 flex items-center justify-center overflow-hidden">
+                  <Film className="w-5 h-5 text-white absolute" />
+                  <img
+                    src={`/api/tasks/${latestTask.id}/thumbnail`}
+                    alt="Preview"
+                    className="w-full h-full object-cover absolute inset-0 bg-stone-900"
+                    onError={(e) => {
+                      e.currentTarget.style.opacity = '0';
+                    }}
+                  />
                 </div>
                 <div className="min-w-0">
                   <p className="text-sm font-medium text-stone-900 truncate">

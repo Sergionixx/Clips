@@ -23,6 +23,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from fastapi import Depends, FastAPI, HTTPException, Request
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import FileResponse
+from fastapi.staticfiles import StaticFiles
 from sqlalchemy import text
 
 from .models import User, Task, Source, GeneratedClip
@@ -66,6 +67,13 @@ app.add_middleware(
         "user_id",
     ],
 )
+
+import os
+import pathlib
+
+uploads_dir = pathlib.Path(config.temp_dir) / 'uploads'
+uploads_dir.mkdir(parents=True, exist_ok=True)
+app.mount('/api/uploads', StaticFiles(directory=str(uploads_dir)), name='uploads')
 
 # Include API routers
 app.include_router(tasks_router)

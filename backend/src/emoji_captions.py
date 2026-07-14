@@ -149,6 +149,7 @@ def annotate_caption_words(
     max_emojis: int = 8,
     min_word_gap: int = 3,
     repeat_gap: int = 8,
+    highlight_words: Optional[List[str]] = None,
 ) -> Tuple[Dict[int, str], Set[int]]:
     """Annotate a clip's word list with emojis and emphasis flags.
 
@@ -171,6 +172,8 @@ def annotate_caption_words(
     recent_emoji: Dict[str, int] = {}
     emoji_count = 0
 
+    normalized_highlights = {normalize_token(w) for w in (highlight_words or [])}
+
     for idx, word in enumerate(words):
         raw = str(word.get("text", ""))
         token = normalize_token(raw)
@@ -180,8 +183,13 @@ def annotate_caption_words(
         is_number = bool(_NUMBER_RE.search(token))
         emoji = _lookup_emoji(token, lookup) if enable_emoji else None
 
-        # Emphasis: emoji words, power words, and numbers/percentages.
-        if enable_emphasis and (emoji or token in POWER_WORDS or is_number):
+        # Emphasis: emoji words, power words, numbers, or user highlight_words
+        if enable_emphasis and (
+            emoji 
+            or token in POWER_WORDS 
+            or is_number 
+            or token in normalized_highlights
+        ):
             emphasis_indices.add(idx)
 
         if not emoji or emoji_count >= max_emojis:

@@ -870,6 +870,75 @@ class TaskService:
         )
         return (await self.clip_repo.get_clip_by_id(self.db, clip_id)) or {}
 
+    async def get_clip_word_timings(
+        self, task_id: str, clip_id: str
+    ) -> list[dict]:
+        """Extract word-level timing data for a specific clip from the transcript cache."""
+        task = await self.task_repo.get_task_by_id(self.db, task_id)
+        if not task:
+            raise ValueError("Task not found")
+
+        clip = await self.clip_repo.get_clip_by_id(self.db, clip_id)
+        if not clip or clip["task_id"] != task_id:
+            raise ValueError("Clip not found")
+
+        source_url = task.get("source_url")
+        source_type = task.get("source_type")
+        if not source_url or not source_type:
+            return []
+
+        # Get the source video path to find the transcript cache
+        from ..video_utils import load_cached_transcript_data, parse_timestamp_to_seconds
+
+        video_path: Path
+        if source_type == "youtube":
+            downloaded = await self.video_service.download_video(source_url)
+            if not downloaded:
+                return []
+            video_path = Path(downloaded)
+        else:
+            video_path = self.video_service.resolve_local_video_path(source_url)
+            if not video_path.exists():
+                return []
+
+        # Load cached transcript data
+        cached = load_cached_transcript_data(video_path)
+        if not cached or "words" not in cached:
+            return []
+
+        # Get the clip's time range in seconds
+        source_ranges = self._get_clip_source_ranges(clip)
+        if not source_ranges:
+            start_seconds = parse_timestamp_to_seconds(clip["start_time"])
+            end_seconds = parse_timestamp_to_seconds(clip["end_time"])
+            source_ranges = [(start_seconds, end_seconds)]
+
+        # Extract words within the clip's time ranges
+        all_words = cached["words"]
+        clip_words = []
+        accumulated_offset = 0.0
+
+        for range_start, range_end in source_ranges:
+            range_start_ms = int(range_start * 1000)
+            range_end_ms = int(range_end * 1000)
+
+            for word in all_words:
+                word_start_ms = word.get("start", 0)
+                word_end_ms = word.get("end", 0)
+
+                if word_start_ms >= range_start_ms and word_end_ms <= range_end_ms:
+                    # Convert to clip-relative time in seconds
+                    clip_words.append({
+                        "text": word.get("text", ""),
+                        "start": round(accumulated_offset + (word_start_ms - range_start_ms) / 1000, 3),
+                        "end": round(accumulated_offset + (word_end_ms - range_start_ms) / 1000, 3),
+                        "confidence": word.get("confidence", 0),
+                    })
+
+            accumulated_offset += (range_end - range_start)
+
+        return clip_words
+
     async def get_performance_metrics(self) -> Dict[str, Any]:
         """Return aggregate processing performance metrics."""
         return await self.task_repo.get_performance_metrics(self.db)

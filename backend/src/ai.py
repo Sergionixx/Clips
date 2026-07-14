@@ -412,7 +412,7 @@ def get_transcript_agent() -> Agent[None, TranscriptAnalysis]:
             # Some local Ollama/OpenAI-compatible endpoints can return formatted
             # prose before settling on schema-valid JSON. Keep retries limited
             # while still allowing enough repair attempts for local models.
-            output_retries=2 if provider == "ollama" else 2,
+            output_retries=20 if provider == "ollama" else 20,
         )
         _transcript_agent_signature = signature
     return _transcript_agent
@@ -668,15 +668,26 @@ async def get_most_relevant_parts_by_transcript(
     )
 
     try:
+        import asyncio
         agent = get_transcript_agent()
 
-        result = await agent.run(
-            build_transcript_analysis_prompt(
-                transcript=transcript,
-                include_broll=include_broll,
-                clip_signals=clip_signals,
-            )
-        )
+        for attempt in range(20):
+            try:
+                result = await agent.run(
+                    build_transcript_analysis_prompt(
+                        transcript=transcript,
+                        include_broll=include_broll,
+                        clip_signals=clip_signals,
+                    )
+                )
+                break
+            except Exception as e:
+                if "429" in str(e) or "RESOURCE_EXHAUSTED" in str(e) or "quota" in str(e).lower():
+                    if attempt < 19:
+                        logger.warning(f"AI API Rate limit hit. Waiting 65 seconds before retry (Attempt {attempt+1}/20)...")
+                        await asyncio.sleep(65)
+                        continue
+                raise
 
         analysis = result.output
         logger.info(

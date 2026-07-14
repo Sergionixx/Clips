@@ -37,6 +37,7 @@ import {
   RotateCcw,
   Trash2,
   X,
+  Film,
 } from "lucide-react";
 import Link from "next/link";
 
@@ -160,6 +161,16 @@ export default function ListPage() {
     );
   };
 
+  const [activeTab, setActiveTab] = useState<"all" | "completed" | "active" | "other">("all");
+
+  const filteredTasks = tasks.filter((task) => {
+    if (activeTab === "all") return true;
+    if (activeTab === "completed") return task.status === "completed";
+    if (activeTab === "active") return ACTIVE_TASK_STATUSES.includes(task.status);
+    if (activeTab === "other") return RESUMABLE_TASK_STATUSES.includes(task.status);
+    return true;
+  });
+
   const selectedTasks = tasks.filter((task) => selectedTaskIds.includes(task.id));
   const selectedCount = selectedTasks.length;
   const completedCount = tasks.filter((task) => task.status === "completed").length;
@@ -171,8 +182,18 @@ export default function ListPage() {
   const resumableCount = selectedTasks.filter((task) =>
     RESUMABLE_TASK_STATUSES.includes(task.status),
   ).length;
-  const allVisibleSelected = tasks.length > 0 && tasks.every((task) => selectedTaskIds.includes(task.id));
-  const someSelected = selectedCount > 0 && !allVisibleSelected;
+  const allVisibleSelected = filteredTasks.length > 0 && filteredTasks.every((task) => selectedTaskIds.includes(task.id));
+  const someSelected = selectedTaskIds.some(id => filteredTasks.some(t => t.id === id)) && !allVisibleSelected;
+
+  const handleToggleAllVisible = () => {
+    setBatchNotice(null);
+    if (allVisibleSelected) {
+      setSelectedTaskIds(current => current.filter(id => !filteredTasks.some(t => t.id === id)));
+      return;
+    }
+    const visibleIds = filteredTasks.map(t => t.id);
+    setSelectedTaskIds(current => Array.from(new Set([...current, ...visibleIds])));
+  };
 
   const formatDate = (dateString: string) => {
     const date = new Date(dateString);
@@ -192,15 +213,6 @@ export default function ListPage() {
       }
       return [...current, taskId];
     });
-  };
-
-  const handleToggleAllVisible = () => {
-    setBatchNotice(null);
-    if (allVisibleSelected) {
-      setSelectedTaskIds([]);
-      return;
-    }
-    setSelectedTaskIds(tasks.map((task) => task.id));
   };
 
   const runBatchAction = async (
@@ -409,24 +421,40 @@ export default function ListPage() {
             </div>
 
             {!isLoading && !error && tasks.length > 0 && (
-              <div className="flex items-center gap-2">
-                {completedCount > 0 && (
-                  <span className="inline-flex items-center gap-1.5 rounded-full bg-emerald-50 border border-emerald-200/60 px-2.5 py-1 text-xs font-medium text-emerald-800">
-                    <span className="h-1.5 w-1.5 rounded-full bg-emerald-500" />
-                    {completedCount} done
-                  </span>
-                )}
-                {activeCount > 0 && (
-                  <span className="inline-flex items-center gap-1.5 rounded-full bg-blue-50 border border-blue-200/60 px-2.5 py-1 text-xs font-medium text-blue-800">
-                    <span className="h-1.5 w-1.5 rounded-full bg-blue-500 animate-pulse" />
-                    {activeCount} active
-                  </span>
-                )}
+              <div className="flex items-center gap-2 overflow-x-auto pb-2 sm:pb-0 hide-scrollbar">
+                <Button 
+                  variant={activeTab === "all" ? "default" : "outline"} 
+                  size="sm" 
+                  onClick={() => setActiveTab("all")}
+                  className={cn("rounded-full", activeTab === "all" ? "bg-stone-900" : "")}
+                >
+                  All
+                </Button>
+                <Button 
+                  variant={activeTab === "active" ? "default" : "outline"} 
+                  size="sm" 
+                  onClick={() => setActiveTab("active")}
+                  className={cn("rounded-full", activeTab === "active" ? "bg-stone-900" : "")}
+                >
+                  Active ({activeCount})
+                </Button>
+                <Button 
+                  variant={activeTab === "completed" ? "default" : "outline"} 
+                  size="sm" 
+                  onClick={() => setActiveTab("completed")}
+                  className={cn("rounded-full", activeTab === "completed" ? "bg-stone-900" : "")}
+                >
+                  Completed ({completedCount})
+                </Button>
                 {attentionCount > 0 && (
-                  <span className="inline-flex items-center gap-1.5 rounded-full bg-red-50 border border-red-200/60 px-2.5 py-1 text-xs font-medium text-red-700">
-                    <span className="h-1.5 w-1.5 rounded-full bg-red-500" />
-                    {attentionCount} need attention
-                  </span>
+                  <Button 
+                    variant={activeTab === "other" ? "default" : "outline"} 
+                    size="sm" 
+                    onClick={() => setActiveTab("other")}
+                    className={cn("rounded-full", activeTab === "other" ? "bg-stone-900" : "")}
+                  >
+                    Errors ({attentionCount})
+                  </Button>
                 )}
               </div>
             )}
@@ -505,13 +533,13 @@ export default function ListPage() {
                 className="data-[state=indeterminate]:bg-stone-400 data-[state=indeterminate]:border-stone-400"
               />
               <span className="text-xs font-medium uppercase tracking-widest text-stone-400">
-                {selectedCount > 0 ? `${selectedCount} of ${tasks.length} selected` : "Select"}
+                {selectedCount > 0 ? `${selectedCount} selected` : "Select"}
               </span>
             </div>
 
             {/* ── Task list ───────────────────────────────────── */}
             <div className="space-y-2">
-              {tasks.map((task) => {
+              {filteredTasks.map((task) => {
                 const isSelected = selectedTaskIds.includes(task.id);
 
                 return (
@@ -547,8 +575,19 @@ export default function ListPage() {
                     </div>
 
                     {/* Content — links to task detail */}
-                    <Link href={`/tasks/${task.id}`} className="flex-1 min-w-0">
-                      <div className="flex flex-col gap-2 sm:flex-row sm:items-start sm:justify-between">
+                    <Link href={`/tasks/${task.id}`} className="flex-1 min-w-0 flex items-center gap-4">
+                      <div className="relative flex-shrink-0 w-16 h-24 rounded-lg bg-stone-900 flex items-center justify-center overflow-hidden hidden sm:flex">
+                        <Film className="w-6 h-6 text-white absolute" />
+                        <img
+                          src={`/api/tasks/${task.id}/thumbnail`}
+                          alt="Preview"
+                          className="w-full h-full object-cover absolute inset-0 bg-stone-900"
+                          onError={(e) => {
+                            e.currentTarget.style.opacity = '0';
+                          }}
+                        />
+                      </div>
+                      <div className="flex flex-col gap-2 sm:flex-row sm:items-start sm:justify-between flex-1 min-w-0">
                         <div className="min-w-0">
                           <h3 className="truncate text-sm font-semibold text-stone-950 transition-colors group-hover:text-stone-600">
                             {task.source_title}

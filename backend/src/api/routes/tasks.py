@@ -143,10 +143,62 @@ async def _require_task_owner(
 
     return task
 
+@router.get("/{task_id}/thumbnail")
+async def get_task_thumbnail(
+    request: Request, task_id: str, db: AsyncSession = Depends(get_db)
+):
+    from sqlalchemy import select
+    from ...models import ProcessingCache
+    import subprocess
+    import tempfile
+
+    task_service = TaskService(db)
+    task = await task_service.get_task_with_clips(task_id)
+    if not task:
+        raise HTTPException(status_code=404, detail="Task not found")
+
+    clips = task.get("clips", [])
+    if not clips:
+        raise HTTPException(status_code=404, detail="No clips found for task")
+
+    first_clip = clips[0]
+    video_path = Path(first_clip["file_path"])
+    
+    if not video_path.exists():
+        raise HTTPException(status_code=404, detail="Video file missing")
+
+    thumbnail_path = video_path.parent / f"{task_id}_thumbnail.jpg"
+    
+    if not thumbnail_path.exists():
+        # Generate thumbnail
+        try:
+            subprocess.run(
+                [
+                    "ffmpeg", "-y", "-i", str(video_path), 
+                    "-ss", "00:00:00.000", 
+                    "-vframes", "1", 
+                    "-q:v", "2", 
+                    "-vf", "scale=320:-1",
+                    str(thumbnail_path)
+                ],
+                check=True,
+                capture_output=True
+            )
+        except subprocess.CalledProcessError as e:
+            logger.error(f"Thumbnail generation failed: {e.stderr}")
+            raise HTTPException(status_code=500, detail="Thumbnail generation failed")
+
+    return FileResponse(
+        path=str(thumbnail_path),
+        media_type="image/jpeg",
+        headers={"Cache-Control": "public, max-age=86400"}
+    )
+
+
 
 @router.get("/")
 async def list_tasks(
-    request: Request, db: AsyncSession = Depends(get_db), limit: int = 50
+    request: Request, db: AsyncSession = Depends(get_db), limit: int = 500
 ):
     """
     Get all tasks for the authenticated user.
@@ -655,6 +707,25 @@ async def update_clip_captions(
         )
 
 
+@router.get("/{task_id}/clips/{clip_id}/word-timings")
+async def get_clip_word_timings(
+    task_id: str, clip_id: str, request: Request, db: AsyncSession = Depends(get_db)
+):
+    """Get word-level timing data for a clip from the transcript cache."""
+    try:
+        task_service = TaskService(db)
+        await _require_task_owner(request, task_service, db, task_id)
+        word_timings = await task_service.get_clip_word_timings(task_id, clip_id)
+        return {"word_timings": word_timings}
+    except ValueError as e:
+        raise HTTPException(status_code=404, detail=str(e))
+    except HTTPException:
+        raise
+    except Exception as e:
+        logger.error(f"Error getting word timings: {e}")
+        raise HTTPException(status_code=500, detail=f"Error: {str(e)}")
+
+
 @router.post("/{task_id}/clips/{clip_id}/regenerate")
 async def regenerate_clip(
     task_id: str, clip_id: str, request: Request, db: AsyncSession = Depends(get_db)
@@ -966,3 +1037,108 @@ async def list_dead_letter_tasks():
         return {"total": len(items), "tasks": items}
     finally:
         await redis_client.close()
+
+@router.post("/{task_id}/clips/{clip_id}/export")
+async def export_clip(
+    task_id: str, clip_id: str, request: Request, db: AsyncSession = Depends(get_db)
+):
+    """Start an export job for a clip with burnt-in subtitles."""
+    try:
+        payload = await request.json()
+        caption_text = str(payload.get("caption_text", "")).strip()
+        subtitle_size = int(payload.get("subtitle_size", 24))
+        subtitle_x = int(payload.get("subtitle_x", 50))
+        subtitle_y = int(payload.get("subtitle_y", 70))
+        trim_start = float(payload.get("trim_start", 0.0))
+        trim_end = float(payload.get("trim_end", 15.0))
+        
+        custom_subtitles = payload.get("custom_subtitles")
+        video_segments = payload.get("video_segments")
+        font_family = payload.get("font_family", "TikTokSans-Regular")
+        
+        user_id = await _get_user_id_from_headers(request, db)
+        task_service = TaskService(db)
+        await _require_task_owner(request, task_service, db, task_id)
+        
+        import time
+        job_id = f"export_{clip_id}_{trim_start}_{trim_end}_{int(time.time())}"
+        queue_adapter = getattr(request.app.state, "queue_adapter", JobQueue)
+        await queue_adapter.enqueue_processing_job(
+            "export_video_task",
+            "fast",
+            task_id,
+            clip_id,
+            caption_text,
+            subtitle_size,
+            subtitle_x,
+            subtitle_y,
+            trim_start,
+            trim_end,
+            user_id,
+            custom_subtitles,
+            video_segments,
+            font_family,
+            _job_id=job_id
+        )
+        
+        return {"job_id": job_id, "message": "Export started"}
+    except Exception as e:
+        logger.error(f"Error starting export: {e}")
+        raise HTTPException(status_code=500, detail=str(e))
+
+@router.get("/{task_id}/clips/{clip_id}/export/download")
+async def download_exported_clip(
+    task_id: str, clip_id: str, request: Request, db: AsyncSession = Depends(get_db)
+):
+    """Download the exported clip."""
+    try:
+        task_service = TaskService(db)
+        await _require_task_owner(request, task_service, db, task_id)
+        clip = await task_service.clip_repo.get_clip_by_id(db, clip_id)
+        if not clip:
+            raise HTTPException(status_code=404, detail="Clip not found")
+            
+        input_path = Path(clip["file_path"])
+        output_filename = f"{clip['filename'].replace('.mp4', '')}_export.mp4"
+        output_path = input_path.parent / output_filename
+        
+        if not output_path.exists():
+            raise HTTPException(status_code=404, detail="Exported file not found")
+            
+        return FileResponse(
+            path=str(output_path),
+            media_type="video/mp4",
+            filename=output_filename,
+            content_disposition_type="attachment"
+        )
+    except HTTPException:
+        raise
+    except Exception as e:
+        raise HTTPException(status_code=500, detail=str(e))
+
+@router.get("/{task_id}/clips/{clip_id}/export/{job_id}")
+async def get_export_status(
+    task_id: str, clip_id: str, job_id: str, request: Request, db: AsyncSession = Depends(get_db)
+):
+    """Get status of an export job."""
+    try:
+        task_service = TaskService(db)
+        await _require_task_owner(request, task_service, db, task_id)
+        
+        runtime_config = get_config()
+        redis_client = redis.Redis(
+            host=runtime_config.redis_host, port=runtime_config.redis_port, 
+            password=runtime_config.redis_password, decode_responses=True
+        )
+        status_data = await redis_client.get(f"export_status:{job_id}")
+        await redis_client.aclose()
+        
+        if not status_data:
+            return {"status": "pending", "progress": 0}
+            
+        return json.loads(status_data)
+    except Exception as e:
+        logger.error(f"Error getting export status: {e}")
+        raise HTTPException(status_code=500, detail=str(e))
+
+

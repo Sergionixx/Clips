@@ -3,29 +3,18 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import Link from "next/link";
 import { useParams } from "next/navigation";
-import {
-  ArrowLeft,
-  AudioLines,
-  Clapperboard,
-  Download,
-  Gauge,
-  Layers,
-  Palette,
-  Scissors,
-  SplitSquareVertical,
-  Subtitles,
-  Volume2,
-  VolumeX,
-} from "lucide-react";
+import { ArrowLeft, Clapperboard, Download, Scissors, Play, Pause } from "lucide-react";
 import { useSession } from "@/lib/auth-client";
 import { formatSupportMessage, parseApiError } from "@/lib/api-error";
 import { Button } from "@/components/ui/button";
-import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
+import { Card, CardContent } from "@/components/ui/card";
 import { Badge } from "@/components/ui/badge";
 import { Skeleton } from "@/components/ui/skeleton";
 import { Alert, AlertDescription } from "@/components/ui/alert";
 import { Slider } from "@/components/ui/slider";
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
+import { AlertDialog, AlertDialogContent, AlertDialogDescription, AlertDialogHeader, AlertDialogTitle } from "@/components/ui/alert-dialog";
+import { Timeline } from "@/components/editor/Timeline";
 
 interface TaskDetails {
   id: string;
@@ -46,46 +35,29 @@ interface Clip {
   video_url: string;
 }
 
-interface VideoFx {
-  brightness: number;
-  contrast: number;
-  saturation: number;
-  blur: number;
-  hue: number;
-  zoom: number;
+export interface SubtitleChunk {
+  id: string;
+  text: string;
+  start: number;
+  end: number;
 }
 
-interface BrowserVideoSample {
-  displayWidth: number;
-  displayHeight: number;
-  timestamp: number;
-  draw: (ctx: CanvasRenderingContext2D | OffscreenCanvasRenderingContext2D, x: number, y: number) => void;
-}
-
-interface BrowserAudioSample {
-  timestamp: number;
-  numberOfChannels: number;
-  sampleRate: number;
-  allocationSize: (options: { planeIndex: number; format: "f32" }) => number;
-  copyTo: (target: Float32Array, options: { planeIndex: number; format: "f32" }) => void;
+export interface VideoSegment {
+  id: string;
+  startOffset: number;
+  endOffset: number;
+  duration: number;
 }
 
 const MIN_GAP_SECONDS = 0.25;
 
-const DEFAULT_VIDEO_FX: VideoFx = {
-  brightness: 100,
-  contrast: 100,
-  saturation: 100,
-  blur: 0,
-  hue: 0,
-  zoom: 1,
-};
-
-const EXPORT_DIMENSIONS = {
-  tiktok: { width: 1080, height: 1920 },
-  reels: { width: 1080, height: 1920 },
-  shorts: { width: 1080, height: 1920 },
-} as const;
+const FONTS = [
+  "TikTokSans-Regular",
+  "Montserrat-Bold",
+  "Anton-Regular",
+  "Bangers-Regular",
+  "PermanentMarker-Regular",
+];
 
 export default function TaskEditPage() {
   const params = useParams();
@@ -97,66 +69,39 @@ export default function TaskEditPage() {
   const [task, setTask] = useState<TaskDetails | null>(null);
   const [clips, setClips] = useState<Clip[]>([]);
   const [selectedClipId, setSelectedClipId] = useState<string | null>(null);
-  const [mergeSelection, setMergeSelection] = useState<string[]>([]);
+  const [subtitleChunks, setSubtitleChunks] = useState<SubtitleChunk[]>([]);
+  const [videoSegments, setVideoSegments] = useState<VideoSegment[]>([]);
+  
   const [isLoading, setIsLoading] = useState(true);
   const [isSaving, setIsSaving] = useState(false);
   const [error, setError] = useState<string | null>(null);
 
-  const [trimRange, setTrimRange] = useState<[number, number]>([0, 1]);
-  const [splitTime, setSplitTime] = useState(1);
   const [captionText, setCaptionText] = useState("");
-  const [captionPosition, setCaptionPosition] = useState("bottom");
-  const [highlightWords, setHighlightWords] = useState<string[]>([]);
   const [subtitleSize, setSubtitleSize] = useState(52);
   const [subtitleY, setSubtitleY] = useState(78);
-
-  const [volume, setVolume] = useState(100);
-  const [isMuted, setIsMuted] = useState(false);
-  const [playbackRate, setPlaybackRate] = useState(1);
-  const [videoFx, setVideoFx] = useState<VideoFx>(DEFAULT_VIDEO_FX);
+  const [subtitleX, setSubtitleX] = useState(50);
+  const [fontFamily, setFontFamily] = useState("TikTokSans-Regular");
+  
+  const [isDragging, setIsDragging] = useState(false);
   const [currentTime, setCurrentTime] = useState(0);
   const [isPlaying, setIsPlaying] = useState(false);
-
-  const [exportPreset, setExportPreset] = useState("tiktok");
   const [exportProgress, setExportProgress] = useState<number | null>(null);
+  const [isExportDialogOpen, setIsExportDialogOpen] = useState(false);
 
-  const videoRef = useRef<HTMLVideoElement | null>(null);
+  const [activePlayer, setActivePlayer] = useState<'A' | 'B'>('A');
+  const videoRefA = useRef<HTMLVideoElement | null>(null);
+  const videoRefB = useRef<HTMLVideoElement | null>(null);
 
   const selectedClip = useMemo(
     () => clips.find((clip) => clip.id === selectedClipId) ?? null,
     [clips, selectedClipId]
   );
 
-  const videoStyle = useMemo(
-    () => ({
-      filter: `brightness(${videoFx.brightness}%) contrast(${videoFx.contrast}%) saturate(${videoFx.saturation}%) blur(${videoFx.blur}px) hue-rotate(${videoFx.hue}deg)`,
-      transform: `scale(${videoFx.zoom})`,
-      transformOrigin: "center center",
-    }),
-    [videoFx]
-  );
-
-  const subtitleWords = useMemo(
-    () => captionText.split(/\s+/).map((word) => word.trim()).filter(Boolean),
-    [captionText]
-  );
-
   const activeSubtitleWords = useMemo(() => {
-    const start = Math.max(0, Math.floor((currentTime / Math.max(selectedClip?.duration || 1, 1)) * subtitleWords.length));
-    return subtitleWords.slice(start, start + 6);
-  }, [currentTime, selectedClip?.duration, subtitleWords]);
-
-  const getSubtitleWordsAtTime = useCallback(
-    (timeSeconds: number, durationSeconds: number) => {
-      if (subtitleWords.length === 0) return [] as string[];
-      const safeDuration = Math.max(durationSeconds, 0.01);
-      const progress = clamp(timeSeconds / safeDuration, 0, 0.9999);
-      const wordIndex = Math.floor(progress * subtitleWords.length);
-      const startIndex = Math.max(0, wordIndex - 1);
-      return subtitleWords.slice(startIndex, startIndex + 6);
-    },
-    [subtitleWords]
-  );
+    return subtitleChunks
+      .filter(c => currentTime >= c.start && currentTime <= c.end)
+      .map(c => c.text);
+  }, [currentTime, subtitleChunks]);
 
   const formatDuration = (seconds: number) => {
     const mins = Math.floor(seconds / 60);
@@ -202,8 +147,6 @@ export default function TaskEditPage() {
         if (current && nextClips.some((clip) => clip.id === current)) return current;
         return nextClips[0]?.id ?? null;
       });
-
-      setMergeSelection((current) => current.filter((id) => nextClips.some((clip) => clip.id === id)));
     } catch (fetchError) {
       setError(fetchError instanceof Error ? fetchError.message : "Failed to load editor");
     }
@@ -222,725 +165,554 @@ export default function TaskEditPage() {
   }, [fetchEditorData]);
 
   useEffect(() => {
-    if (!selectedClip) return;
-    const safeDuration = Math.max(selectedClip.duration, MIN_GAP_SECONDS * 2);
-    setTrimRange([0, safeDuration]);
-    setSplitTime(clamp(safeDuration / 2, MIN_GAP_SECONDS, safeDuration - MIN_GAP_SECONDS));
-    setCaptionText(selectedClip.text || "");
-    setHighlightWords([]);
-    setCurrentTime(0);
-    setVideoFx(DEFAULT_VIDEO_FX);
-    setSubtitleY(78);
-    setSubtitleSize(52);
-  }, [selectedClip]);
+    if (selectedClip && !isSaving) {
+      setVideoSegments([{
+        id: `seg-${Date.now()}`,
+        startOffset: 0,
+        endOffset: selectedClip.duration,
+        duration: selectedClip.duration
+      }]);
+      
+      setCurrentTime(0);
+      const cleanText = (selectedClip.text || "").replace(/\[\d{2}:\d{2}\s*-\s*\d{2}:\d{2}\]/g, "").replace(/\s+/g, " ").trim();
+      setCaptionText(cleanText);
+      setSubtitleY(78);
+      setSubtitleX(50);
+      setSubtitleSize(52);
+      
+      const chunks: SubtitleChunk[] = [];
+      const regex = /\[(\d{2}):(\d{2})\s*-\s*(\d{2}):(\d{2})\]([^\[]+)/g;
+      let match;
+      let i = 0;
+      while ((match = regex.exec(selectedClip.text || "")) !== null) {
+        const start = parseInt(match[1]) * 60 + parseInt(match[2]);
+        const end = parseInt(match[3]) * 60 + parseInt(match[4]);
+        chunks.push({ id: `chunk-${i++}`, text: match[5].trim(), start, end });
+      }
+      setSubtitleChunks(chunks);
+    }
+  }, [selectedClipId, isSaving]);
+
+  const handleExportSRT = () => {
+    if (!selectedClip || subtitleChunks.length === 0) return;
+    let srtContent = "";
+    
+    const pad = (num: number, size: number) => ('000' + num).slice(size * -1);
+    const formatSrtTime = (seconds: number) => {
+      const h = Math.floor(seconds / 3600);
+      const m = Math.floor((seconds % 3600) / 60);
+      const s = Math.floor(seconds % 60);
+      const ms = Math.floor((seconds % 1) * 1000);
+      return `${pad(h, 2)}:${pad(m, 2)}:${pad(s, 2)},${pad(ms, 3)}`;
+    };
+
+    subtitleChunks.forEach((chunk, index) => {
+      srtContent += `${index + 1}\n`;
+      srtContent += `${formatSrtTime(chunk.start)} --> ${formatSrtTime(chunk.end)}\n`;
+      srtContent += `${chunk.text}\n\n`;
+    });
+    
+    const blob = new Blob([srtContent], { type: 'text/plain' });
+    const url = URL.createObjectURL(blob);
+    const link = document.createElement("a");
+    link.href = url;
+    link.download = `${selectedClip.filename.replace(".mp4", "")}_subtitles.srt`;
+    document.body.appendChild(link);
+    link.click();
+    document.body.removeChild(link);
+    URL.revokeObjectURL(url);
+  };
+
+  const startExportBackground = async () => {
+    if (!selectedClip || !session?.user?.id || !task?.id) return;
+    setExportProgress(0);
+    setIsExportDialogOpen(false);
+
+    try {
+      const payload = {
+        caption_text: captionText,
+        subtitle_size: subtitleSize,
+        subtitle_x: subtitleX,
+        subtitle_y: subtitleY,
+        font_family: fontFamily,
+        video_segments: videoSegments,
+        custom_subtitles: subtitleChunks,
+      };
+      
+      const startRes = await fetch(`/api/tasks/${task.id}/clips/${selectedClip.id}/export`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify(payload)
+      });
+      
+      if (!startRes.ok) {
+        throw new Error(`Failed to start export: ${await startRes.text()}`);
+      }
+      
+      const { job_id } = await startRes.json();
+      
+      let isDone = false;
+      while (!isDone) {
+        await new Promise(resolve => setTimeout(resolve, 2000));
+        
+        const statusRes = await fetch(`/api/tasks/${task.id}/clips/${selectedClip.id}/export/${job_id}`);
+        if (!statusRes.ok) throw new Error("Failed to get export status");
+        
+        const statusData = await statusRes.json();
+        
+        if (statusData.progress !== undefined) {
+          setExportProgress(statusData.progress);
+        }
+        
+        if (statusData.status === "completed") {
+          isDone = true;
+          setExportProgress(100);
+          
+          const link = document.createElement("a");
+          link.href = statusData.output_url;
+          link.download = `${selectedClip.filename.replace(".mp4", "")}_export.mp4`;
+          document.body.appendChild(link);
+          link.click();
+          link.remove();
+          setTimeout(() => setExportProgress(null), 3000);
+        } else if (statusData.status === "error") {
+          throw new Error(statusData.error || "Export failed on server");
+        }
+      }
+      
+    } catch (e: any) {
+      console.error(e);
+      alert(`Export failed: ${e.message}`);
+      setExportProgress(null);
+    }
+  };
+
+  const handleSplitNLE = (splitAt: number) => {
+    setVideoSegments(current => {
+      let cumulativeTime = 0;
+      const newSegments: VideoSegment[] = [];
+      let splitDone = false;
+      
+      for (const seg of current) {
+        if (!splitDone && splitAt > cumulativeTime && splitAt < cumulativeTime + seg.duration) {
+          const splitPointInSegment = splitAt - cumulativeTime;
+          const globalSplitOffset = seg.startOffset + splitPointInSegment;
+          
+          newSegments.push({
+            id: `${seg.id}-a`,
+            startOffset: seg.startOffset,
+            endOffset: globalSplitOffset,
+            duration: splitPointInSegment
+          });
+          newSegments.push({
+            id: `${seg.id}-b`,
+            startOffset: globalSplitOffset,
+            endOffset: seg.endOffset,
+            duration: seg.duration - splitPointInSegment
+          });
+          splitDone = true;
+        } else {
+          newSegments.push(seg);
+        }
+        cumulativeTime += seg.duration;
+      }
+      return newSegments;
+    });
+  };
+
+  const activeSegIndexRef = useRef(0);
+
+  const seekTo = useCallback((seconds: number) => {
+    const activeVideo = activePlayer === 'A' ? videoRefA.current : videoRefB.current;
+    if (!activeVideo || !selectedClip || videoSegments.length === 0) return;
+    const maxDuration = videoSegments.reduce((acc, seg) => acc + seg.duration, 0);
+    const target = clamp(seconds, 0, maxDuration);
+    
+    let cumulative = 0;
+    for (let i = 0; i < videoSegments.length; i++) {
+      const seg = videoSegments[i];
+      if (target >= cumulative && target <= cumulative + seg.duration) {
+        const offsetInSegment = target - cumulative;
+        activeSegIndexRef.current = i;
+        activeVideo.currentTime = seg.startOffset + offsetInSegment;
+        
+        // Pre-seek next segment on the inactive player
+        const nextIndex = i + 1;
+        const inactiveVideo = activePlayer === 'A' ? videoRefB.current : videoRefA.current;
+        if (inactiveVideo && nextIndex < videoSegments.length) {
+          inactiveVideo.currentTime = videoSegments[nextIndex].startOffset;
+        }
+        break;
+      }
+      cumulative += seg.duration;
+    }
+    setCurrentTime(target);
+  }, [selectedClip, videoSegments, activePlayer]);
+
+  const togglePlay = () => {
+    const activeVideo = activePlayer === 'A' ? videoRefA.current : videoRefB.current;
+    if (!activeVideo) return;
+    if (isPlaying) {
+      activeVideo.pause();
+      setIsPlaying(false);
+    } else {
+      activeVideo.play().then(() => {
+        setIsPlaying(true);
+        // Ensure inactive is pre-seeked and muted
+        const inactiveVideo = activePlayer === 'A' ? videoRefB.current : videoRefA.current;
+        if (inactiveVideo) {
+          inactiveVideo.muted = true;
+          const nextIndex = activeSegIndexRef.current + 1;
+          if (nextIndex < videoSegments.length) {
+            inactiveVideo.currentTime = videoSegments[nextIndex].startOffset;
+          }
+        }
+      }).catch(e => console.error(e));
+    }
+  };
 
   useEffect(() => {
-    const video = videoRef.current;
-    if (!video) return;
-    video.volume = clamp(volume / 100, 0, 1);
-    video.muted = isMuted;
-    video.playbackRate = playbackRate;
-  }, [volume, isMuted, playbackRate]);
-
-  const withSaving = async (action: () => Promise<void>) => {
-    setIsSaving(true);
-    try {
-      await action();
-      await fetchEditorData();
-    } finally {
-      setIsSaving(false);
-    }
-  };
-
-  const handleTrim = async () => {
-    if (!selectedClip || !session?.user?.id || !task?.id) return;
-    const startOffset = Number(trimRange[0].toFixed(2));
-    const endOffset = Number((selectedClip.duration - trimRange[1]).toFixed(2));
-
-    await withSaving(async () => {
-      const response = await fetch(`${taskApiUrl}/${task.id}/clips/${selectedClip.id}`, {
-        method: "PATCH",
-        headers: {
-          "Content-Type": "application/json",
-        },
-        body: JSON.stringify({ start_offset: startOffset, end_offset: endOffset }),
-      });
-      if (!response.ok) throw new Error(await buildSupportError(response, "Failed to trim clip"));
-    });
-  };
-
-  const handleSplit = async (splitAt?: number) => {
-    if (!selectedClip || !session?.user?.id || !task?.id) return;
-    const value = splitAt ?? splitTime;
-    await withSaving(async () => {
-      const response = await fetch(`${taskApiUrl}/${task.id}/clips/${selectedClip.id}/split`, {
-        method: "POST",
-        headers: {
-          "Content-Type": "application/json",
-        },
-        body: JSON.stringify({ split_time: Number(value.toFixed(2)) }),
-      });
-      if (!response.ok) throw new Error(await buildSupportError(response, "Failed to split clip"));
-    });
-  };
-
-  const handleUpdateCaptions = async () => {
-    if (!selectedClip || !session?.user?.id || !task?.id) return;
-
-    await withSaving(async () => {
-      const response = await fetch(`${taskApiUrl}/${task.id}/clips/${selectedClip.id}/captions`, {
-        method: "PATCH",
-        headers: {
-          "Content-Type": "application/json",
-        },
-        body: JSON.stringify({
-          caption_text: captionText,
-          position: captionPosition,
-          highlight_words: highlightWords,
-        }),
-      });
-      if (!response.ok) throw new Error(await buildSupportError(response, "Failed to update captions"));
-    });
-  };
-
-  const handleMerge = async () => {
-    if (!session?.user?.id || !task?.id || mergeSelection.length < 2) return;
-    await withSaving(async () => {
-      const response = await fetch(`${taskApiUrl}/${task.id}/clips/merge`, {
-        method: "POST",
-        headers: {
-          "Content-Type": "application/json",
-        },
-        body: JSON.stringify({ clip_ids: mergeSelection }),
-      });
-      if (!response.ok) throw new Error(await buildSupportError(response, "Failed to merge selected clips"));
-    });
-    setMergeSelection([]);
-  };
-
-  const handleExport = async () => {
-    if (!selectedClip || !session?.user?.id || !task?.id) return;
-    setIsSaving(true);
-    setExportProgress(0);
-
-    try {
-      const sourceResponse = await fetch(getClipUrl(selectedClip.video_url));
-      if (!sourceResponse.ok) {
-        throw new Error(`Failed to fetch source clip: ${sourceResponse.status}`);
-      }
-
-      const sourceBlob = await sourceResponse.blob();
-
-      const {
-        Input,
-        Output,
-        Conversion,
-        ALL_FORMATS,
-        BlobSource,
-        BufferTarget,
-        Mp4OutputFormat,
-        AudioSample,
-      } = await import("mediabunny");
-
-      const outputSize = EXPORT_DIMENSIONS[exportPreset as keyof typeof EXPORT_DIMENSIONS] || EXPORT_DIMENSIONS.tiktok;
-      const trimStart = trimRange[0];
-      const trimEnd = trimRange[1];
-      const targetDuration = Math.max(trimEnd - trimStart, 0.1);
-      const highlightSet = new Set(highlightWords);
-
-      const input = new Input({
-        source: new BlobSource(sourceBlob),
-        formats: ALL_FORMATS,
-      });
-
-      const output = new Output({
-        format: new Mp4OutputFormat(),
-        target: new BufferTarget(),
-      });
-
-      let canvas: OffscreenCanvas | HTMLCanvasElement | null = null;
-      let ctx: CanvasRenderingContext2D | OffscreenCanvasRenderingContext2D | null = null;
-
-      const conversion = await Conversion.init({
-        input,
-        output,
-        trim: {
-          start: trimStart,
-          end: trimEnd,
-        },
-        video: {
-          forceTranscode: true,
-          process: (sample) => {
-            const browserSample = sample as unknown as BrowserVideoSample;
-            if (!canvas || !ctx) {
-              if (typeof OffscreenCanvas !== "undefined") {
-                canvas = new OffscreenCanvas(outputSize.width, outputSize.height);
-                ctx = canvas.getContext("2d");
-              } else {
-                const fallbackCanvas = document.createElement("canvas");
-                fallbackCanvas.width = outputSize.width;
-                fallbackCanvas.height = outputSize.height;
-                canvas = fallbackCanvas;
-                ctx = fallbackCanvas.getContext("2d");
-              }
-            }
-
-            if (!ctx || !canvas) {
-              return sample;
-            }
-
-            const scale = Math.min(outputSize.width / browserSample.displayWidth, outputSize.height / browserSample.displayHeight);
-            const drawWidth = browserSample.displayWidth * scale;
-            const drawHeight = browserSample.displayHeight * scale;
-            const drawX = (outputSize.width - drawWidth) / 2;
-            const drawY = (outputSize.height - drawHeight) / 2;
-
-            ctx.clearRect(0, 0, outputSize.width, outputSize.height);
-            ctx.fillStyle = "black";
-            ctx.fillRect(0, 0, outputSize.width, outputSize.height);
-
-            ctx.save();
-            ctx.filter = `brightness(${videoFx.brightness}%) contrast(${videoFx.contrast}%) saturate(${videoFx.saturation}%) blur(${videoFx.blur}px) hue-rotate(${videoFx.hue}deg)`;
-
-            const centerX = drawX + drawWidth / 2;
-            const centerY = drawY + drawHeight / 2;
-            ctx.translate(centerX, centerY);
-            ctx.scale(videoFx.zoom, videoFx.zoom);
-            ctx.translate(-centerX, -centerY);
-
-            browserSample.draw(ctx, drawX, drawY);
-            ctx.restore();
-
-            const subtitleAtTime = getSubtitleWordsAtTime(browserSample.timestamp, targetDuration);
-            if (subtitleAtTime.length > 0) {
-              const fontSize = Math.max(24, Math.round(subtitleSize));
-              ctx.font = `700 ${fontSize}px ui-sans-serif, system-ui, sans-serif`;
-              ctx.textAlign = "center";
-              ctx.textBaseline = "middle";
-
-              const text = subtitleAtTime.join(" ");
-              const metrics = ctx.measureText(text);
-              const textWidth = Math.max(metrics.width, 32);
-              const y = (subtitleY / 100) * outputSize.height;
-              const boxPaddingX = 22;
-              const boxPaddingY = 14;
-
-              ctx.fillStyle = "rgba(0,0,0,0.7)";
-              const left = outputSize.width / 2 - textWidth / 2 - boxPaddingX;
-              const top = y - fontSize / 2 - boxPaddingY;
-              const width = textWidth + boxPaddingX * 2;
-              const height = fontSize + boxPaddingY * 2;
-              ctx.beginPath();
-              ctx.roundRect(left, top, width, height, 16);
-              ctx.fill();
-
-              let cursorX = outputSize.width / 2 - textWidth / 2;
-              for (const word of subtitleAtTime) {
-                const cleanedWord = word.toLowerCase().replace(/[^a-z0-9']/g, "");
-                ctx.fillStyle = highlightSet.has(cleanedWord) ? "#fde047" : "#ffffff";
-                ctx.fillText(word, cursorX + ctx.measureText(word).width / 2, y);
-                cursorX += ctx.measureText(`${word} `).width;
-              }
-            }
-
-            return canvas;
-          },
-        },
-        audio: {
-          forceTranscode: true,
-          process: (sample) => {
-            const browserSample = sample as unknown as BrowserAudioSample;
-            if (isMuted || volume !== 100) {
-              const gain = isMuted ? 0 : volume / 100;
-              const bytes = browserSample.allocationSize({ planeIndex: 0, format: "f32" });
-              const data = new Float32Array(bytes / 4);
-              browserSample.copyTo(data, { planeIndex: 0, format: "f32" });
-
-              for (let i = 0; i < data.length; i += 1) {
-                data[i] *= gain;
-              }
-
-              return new AudioSample({
-                data,
-                format: "f32",
-                numberOfChannels: browserSample.numberOfChannels,
-                sampleRate: browserSample.sampleRate,
-                timestamp: browserSample.timestamp,
+    let animationFrameId: number;
+    const checkTime = () => {
+      const activeVideo = activePlayer === 'A' ? videoRefA.current : videoRefB.current;
+      const inactiveVideo = activePlayer === 'A' ? videoRefB.current : videoRefA.current;
+      if (!activeVideo || !isPlaying || videoSegments.length === 0) return;
+      
+      const realTime = activeVideo.currentTime;
+      const activeIndex = activeSegIndexRef.current;
+      const activeSeg = videoSegments[activeIndex];
+      
+      if (activeSeg) {
+        if (realTime >= activeSeg.endOffset - 0.08) {
+          if (activeIndex + 1 < videoSegments.length) {
+            if (inactiveVideo) {
+              inactiveVideo.muted = false;
+              inactiveVideo.play().then(() => {
+                activeVideo.pause();
+                activeVideo.muted = true;
+                
+                setActivePlayer(activePlayer === 'A' ? 'B' : 'A');
+                activeSegIndexRef.current = activeIndex + 1;
+                
+                const nextNextIndex = activeIndex + 2;
+                if (nextNextIndex < videoSegments.length) {
+                  activeVideo.currentTime = videoSegments[nextNextIndex].startOffset;
+                }
+              }).catch(e => {
+                console.error("Ping-pong transition failed, seeking inline", e);
+                const nextSeg = videoSegments[activeIndex + 1];
+                activeSegIndexRef.current = activeIndex + 1;
+                activeVideo.currentTime = nextSeg.startOffset;
               });
             }
-
-            return sample;
-          },
-        },
-      });
-
-      conversion.onProgress = (progress: number) => {
-        setExportProgress(Math.round(progress * 100));
-      };
-
-      await conversion.execute();
-
-      const targetBuffer = output.target.buffer as ArrayBuffer;
-      const blob = new Blob([targetBuffer], { type: "video/mp4" });
-      const blobUrl = URL.createObjectURL(blob);
-      const link = document.createElement("a");
-      link.href = blobUrl;
-      link.download = `${selectedClip.filename.replace(/\.mp4$/i, "")}_${exportPreset}_browser.mp4`;
-      document.body.appendChild(link);
-      link.click();
-      link.remove();
-      URL.revokeObjectURL(blobUrl);
-      setExportProgress(100);
-    } finally {
-      setIsSaving(false);
-      setTimeout(() => setExportProgress(null), 800);
-    }
-  };
-
-  const toggleMergeSelection = (clipId: string) => {
-    setMergeSelection((current) => (current.includes(clipId) ? current.filter((id) => id !== clipId) : [...current, clipId]));
-  };
-
-  const toggleHighlightedWord = (word: string) => {
-    const cleaned = word.toLowerCase().replace(/[^a-z0-9']/g, "").trim();
-    if (!cleaned) return;
-    setHighlightWords((current) => (current.includes(cleaned) ? current.filter((value) => value !== cleaned) : [...current, cleaned]));
-  };
-
-  const handleTrimRangeChange = (value: number[]) => {
-    if (!selectedClip || value.length !== 2) return;
-    const min = 0;
-    const max = selectedClip.duration;
-    let nextStart = clamp(value[0], min, max);
-    let nextEnd = clamp(value[1], min, max);
-
-    if (nextEnd - nextStart < MIN_GAP_SECONDS) {
-      if (nextStart + MIN_GAP_SECONDS <= max) nextEnd = nextStart + MIN_GAP_SECONDS;
-      else {
-        nextStart = max - MIN_GAP_SECONDS;
-        nextEnd = max;
+            return;
+          } else {
+            activeVideo.pause();
+            setIsPlaying(false);
+            seekTo(0);
+          }
+        } else if (realTime < activeSeg.startOffset - 0.5) {
+           activeVideo.currentTime = activeSeg.startOffset;
+        }
+        
+        let cumulative = 0;
+        for (let i = 0; i < activeIndex; i++) {
+          cumulative += videoSegments[i].duration;
+        }
+        const timelineTime = cumulative + (realTime - activeSeg.startOffset);
+        setCurrentTime(timelineTime);
       }
+      animationFrameId = requestAnimationFrame(checkTime);
+    };
+
+    if (isPlaying) {
+      animationFrameId = requestAnimationFrame(checkTime);
     }
-    setTrimRange([nextStart, nextEnd]);
+    return () => {
+      if (animationFrameId) cancelAnimationFrame(animationFrameId);
+    };
+  }, [isPlaying, videoSegments, seekTo, activePlayer]);
+
+  const handlePointerDown = (e: React.PointerEvent) => {
+    e.currentTarget.setPointerCapture(e.pointerId);
+    setIsDragging(true);
   };
 
-  const seekTo = (seconds: number) => {
-    if (!videoRef.current || !selectedClip) return;
-    const target = clamp(seconds, 0, selectedClip.duration);
-    videoRef.current.currentTime = target;
-    setCurrentTime(target);
+  const handlePointerMove = (e: React.PointerEvent) => {
+    if (!isDragging) return;
+    const container = e.currentTarget.parentElement;
+    if (container) {
+      const rect = container.getBoundingClientRect();
+      const relativeY = e.clientY - rect.top;
+      const relativeX = e.clientX - rect.left;
+      let percentY = (relativeY / rect.height) * 100;
+      let percentX = (relativeX / rect.width) * 100;
+      percentY = Math.min(Math.max(percentY, 5), 95);
+      percentX = Math.min(Math.max(percentX, 5), 95);
+      setSubtitleY(percentY);
+      setSubtitleX(percentX);
+    }
   };
 
-  const handleTimeUpdate = () => {
-    if (!videoRef.current) return;
-    setCurrentTime(videoRef.current.currentTime || 0);
-  };
-
-  const setTrimInToPlayhead = () => {
-    setTrimRange(([, end]) => {
-      const nextStart = Math.min(currentTime, end - MIN_GAP_SECONDS);
-      return [clamp(nextStart, 0, Math.max(end - MIN_GAP_SECONDS, 0)), end];
-    });
-  };
-
-  const setTrimOutToPlayhead = () => {
-    if (!selectedClip) return;
-    setTrimRange(([start]) => {
-      const nextEnd = Math.max(currentTime, start + MIN_GAP_SECONDS);
-      return [start, clamp(nextEnd, start + MIN_GAP_SECONDS, selectedClip.duration)];
-    });
-  };
-
-  const resetPreviewAdjustments = () => {
-    setVideoFx(DEFAULT_VIDEO_FX);
-    setVolume(100);
-    setIsMuted(false);
-    setPlaybackRate(1);
-    setSubtitleSize(52);
-    setSubtitleY(78);
+  const handlePointerUp = (e: React.PointerEvent) => {
+    e.currentTarget.releasePointerCapture(e.pointerId);
+    setIsDragging(false);
   };
 
   if (isLoading) {
     return (
-      <div className="min-h-screen bg-white p-4">
-        <div className="max-w-7xl mx-auto space-y-4">
-          <Skeleton className="h-10 w-56" />
-          <Skeleton className="h-[420px] w-full" />
-          <div className="grid grid-cols-1 xl:grid-cols-12 gap-4">
-            <Skeleton className="h-[520px] xl:col-span-7" />
-            <Skeleton className="h-[520px] xl:col-span-5" />
-          </div>
+      <div className="min-h-screen bg-[#121214] p-4">
+        <Skeleton className="h-10 w-56 mb-4 bg-gray-800" />
+        <div className="flex flex-col xl:flex-row gap-4 h-[80vh]">
+          <Skeleton className="h-full w-full xl:w-[45%] bg-gray-800" />
+          <Skeleton className="h-full w-full xl:w-[55%] bg-gray-800" />
         </div>
       </div>
     );
   }
 
   return (
-    <div className="min-h-screen bg-white">
-      <div className="border-b bg-white">
-        <div className="max-w-7xl mx-auto px-4 py-5 flex items-center justify-between gap-4">
+    <div className="min-h-screen bg-[#121214] text-gray-200 flex flex-col font-sans">
+      <div className="border-b border-[#28282c] bg-[#1a1a1c] shrink-0">
+        <div className="mx-auto px-4 py-3 flex items-center justify-between gap-4">
           <div className="space-y-1">
             <div className="flex items-center gap-3">
               <Link href={`/tasks/${params.id}`}>
-                <Button variant="ghost" size="sm">
-                  <ArrowLeft className="w-4 h-4" />
+                <Button variant="ghost" size="sm" className="text-gray-300 hover:text-white hover:bg-white/10">
+                  <ArrowLeft className="w-4 h-4 mr-2" />
                   Back to Task
                 </Button>
               </Link>
-              <Badge variant="outline">Studio Editor</Badge>
+              <Badge variant="outline" className="border-gray-700 text-gray-400">CapCut Studio Editor</Badge>
             </div>
-            <h1 className="text-2xl font-bold text-black">{task?.source_title || "Clip Editor"}</h1>
+            <h1 className="text-xl font-bold text-white">{task?.source_title || "Clip Editor"}</h1>
           </div>
-          <Button onClick={handleExport} disabled={!selectedClip || isSaving}>
-            <Download className="w-4 h-4" />
-            {exportProgress !== null ? `Exporting ${exportProgress}%` : "Export Selected"}
-          </Button>
+          <div className="flex gap-2">
+            <Button onClick={handleExportSRT} disabled={!selectedClip || subtitleChunks.length === 0} variant="outline" className="border-gray-700 bg-transparent text-gray-300 hover:text-white hover:bg-gray-800">
+              Download .SRT
+            </Button>
+            <Button onClick={() => setIsExportDialogOpen(true)} disabled={!selectedClip || exportProgress !== null} className="bg-blue-600 hover:bg-blue-500 text-white">
+              <Download className="w-4 h-4 mr-2" />
+              {exportProgress !== null ? `Exporting ${exportProgress}%` : "Export Video"}
+            </Button>
+          </div>
         </div>
       </div>
 
-      <div className="max-w-7xl mx-auto px-4 py-6 space-y-6">
+      <AlertDialog open={isExportDialogOpen} onOpenChange={setIsExportDialogOpen}>
+        <AlertDialogContent className="bg-[#1a1a1c] border-[#28282c] text-white">
+          <AlertDialogHeader>
+            <AlertDialogTitle>Confirm Export</AlertDialogTitle>
+            <AlertDialogDescription className="text-gray-400">
+              Your video will begin exporting in the background. You can continue editing while you wait. The file will download automatically when finished.
+            </AlertDialogDescription>
+          </AlertDialogHeader>
+          <div className="flex justify-end gap-2 mt-4">
+            <Button variant="ghost" onClick={() => setIsExportDialogOpen(false)} className="hover:bg-gray-800">Cancel</Button>
+            <Button onClick={startExportBackground} className="bg-blue-600 hover:bg-blue-500 text-white">Start Export</Button>
+          </div>
+        </AlertDialogContent>
+      </AlertDialog>
+
+      <div className="flex-1 w-full flex flex-col xl:flex-row overflow-hidden">
         {error && (
-          <Alert>
-            <AlertDescription>{error}</AlertDescription>
-          </Alert>
+          <div className="w-full absolute z-50 p-4">
+            <Alert variant="destructive"><AlertDescription>{error}</AlertDescription></Alert>
+          </div>
         )}
 
         {!task ? (
-          <Alert>
-            <AlertDescription>Task not found.</AlertDescription>
-          </Alert>
+          <div className="w-full p-4">
+            <Alert><AlertDescription>Task not found.</AlertDescription></Alert>
+          </div>
         ) : task.status !== "completed" ? (
-          <Card>
-            <CardContent className="p-8 text-center space-y-3">
-              <p className="text-lg font-semibold">This editor is available once processing completes.</p>
-              <p className="text-gray-600">Current status: {task.status}</p>
-              <Link href={`/tasks/${task.id}`}>
-                <Button variant="outline">Return to Task</Button>
-              </Link>
-            </CardContent>
-          </Card>
-        ) : clips.length === 0 ? (
-          <Card>
-            <CardContent className="p-8 text-center space-y-3">
-              <p className="text-lg font-semibold">No clips to edit yet.</p>
-              <Link href={`/tasks/${task.id}`}>
-                <Button variant="outline">Return to Task</Button>
-              </Link>
-            </CardContent>
-          </Card>
-        ) : (
-          <>
-            <div className="grid grid-cols-1 xl:grid-cols-12 gap-5">
-              <Card className="xl:col-span-7">
-                <CardContent className="p-4 lg:p-5 space-y-4">
-                  {selectedClip ? (
-                    <>
-                      <div className="rounded-xl bg-black overflow-hidden relative">
-                        <video
-                          ref={videoRef}
-                          key={selectedClip.id}
-                          src={getClipUrl(selectedClip.video_url)}
-                          controls
-                          onTimeUpdate={handleTimeUpdate}
-                          onPlay={() => setIsPlaying(true)}
-                          onPause={() => setIsPlaying(false)}
-                          className="w-full max-h-[520px] object-contain"
-                          style={videoStyle}
-                        />
-
-                        <div
-                          className="absolute left-1/2 -translate-x-1/2 px-4 py-1.5 rounded-full bg-black/70 text-white text-center pointer-events-none"
-                          style={{
-                            bottom: `${subtitleY}%`,
-                            fontSize: `${subtitleSize / 2.5}px`,
-                          }}
-                        >
-                          {activeSubtitleWords.length > 0 ? (
-                            activeSubtitleWords.map((word, index) => {
-                              const cleaned = word.toLowerCase().replace(/[^a-z0-9']/g, "");
-                              const highlighted = highlightWords.includes(cleaned);
-                              return (
-                                <span key={`${word}-${index}`} className={highlighted ? "text-yellow-300" : "text-white"}>
-                                  {word}{index === activeSubtitleWords.length - 1 ? "" : " "}
-                                </span>
-                              );
-                            })
-                          ) : (
-                            <span>Subtitle preview</span>
-                          )}
-                        </div>
-                      </div>
-
-                      <div className="border rounded-lg p-3 space-y-3">
-                        <div className="flex items-center justify-between text-sm text-gray-600">
-                          <span>Playhead: {formatDuration(currentTime)} / {formatDuration(selectedClip.duration)}</span>
-                          <span>{isPlaying ? "Playing" : "Paused"}</span>
-                        </div>
-
-                        <Slider
-                          min={0}
-                          max={selectedClip.duration}
-                          value={[currentTime]}
-                          step={0.01}
-                          onValueChange={(value) => seekTo(value[0] || 0)}
-                        />
-
-                        <div className="grid grid-cols-2 lg:grid-cols-4 gap-2">
-                          <Button variant="outline" size="sm" onClick={() => seekTo(Math.max(0, currentTime - 1))}>-1s</Button>
-                          <Button variant="outline" size="sm" onClick={() => seekTo(Math.min(selectedClip.duration, currentTime + 1))}>+1s</Button>
-                          <Button variant="outline" size="sm" onClick={setTrimInToPlayhead}>Set In</Button>
-                          <Button variant="outline" size="sm" onClick={setTrimOutToPlayhead}>Set Out</Button>
-                        </div>
-                      </div>
-
-                      <div className="border rounded-lg p-3 space-y-3">
-                        <div className="flex items-center justify-between text-sm text-gray-700">
-                          <span className="font-medium">Trim Range</span>
-                          <span>{formatDuration(trimRange[0])} - {formatDuration(trimRange[1])}</span>
-                        </div>
-                        <Slider
-                          min={0}
-                          max={selectedClip.duration}
-                          value={trimRange}
-                          step={0.01}
-                          onValueChange={handleTrimRangeChange}
-                        />
-                        <div className="grid grid-cols-1 sm:grid-cols-3 gap-2">
-                          <Button onClick={handleTrim} disabled={isSaving}>
-                            <Scissors className="w-4 h-4" />
-                            Apply Trim
-                          </Button>
-                          <Button variant="outline" onClick={() => seekTo(trimRange[0])}>Jump In</Button>
-                          <Button variant="outline" onClick={() => seekTo(trimRange[1])}>Jump Out</Button>
-                        </div>
-                      </div>
-                    </>
-                  ) : (
-                    <p className="text-sm text-gray-600">Select a clip to start editing.</p>
-                  )}
-                </CardContent>
-              </Card>
-
-              <div className="xl:col-span-5 space-y-4">
-                <Card>
-                  <CardHeader className="pb-3">
-                    <CardTitle className="text-base flex items-center gap-2">
-                      <Layers className="w-4 h-4" />
-                      Fine Controls
-                    </CardTitle>
-                  </CardHeader>
-                  <CardContent className="space-y-5">
-                    <div className="space-y-3">
-                      <div className="flex items-center justify-between text-sm">
-                        <span className="flex items-center gap-2"><SplitSquareVertical className="w-4 h-4" />Split</span>
-                        <span>{splitTime.toFixed(2)}s</span>
-                      </div>
-                      <Slider
-                        min={MIN_GAP_SECONDS}
-                        max={Math.max((selectedClip?.duration || MIN_GAP_SECONDS) - MIN_GAP_SECONDS, MIN_GAP_SECONDS)}
-                        value={[splitTime]}
-                        step={0.01}
-                        onValueChange={(value) => setSplitTime(value[0] || MIN_GAP_SECONDS)}
-                      />
-                      <div className="grid grid-cols-2 gap-2">
-                        <Button variant="outline" onClick={() => setSplitTime(currentTime)} disabled={!selectedClip}>Set to Playhead</Button>
-                        <Button variant="outline" onClick={() => void handleSplit()} disabled={isSaving || !selectedClip}>Split Clip</Button>
-                      </div>
-                    </div>
-
-                    <div className="space-y-3">
-                      <div className="text-sm font-medium flex items-center gap-2"><AudioLines className="w-4 h-4" />Audio</div>
-                      <div className="space-y-2">
-                        <div className="flex items-center justify-between text-xs text-gray-600">
-                          <span>Volume</span>
-                          <span>{volume}%</span>
-                        </div>
-                        <Slider min={0} max={200} step={1} value={[volume]} onValueChange={(v) => setVolume(v[0] || 0)} />
-                      </div>
-                      <div className="space-y-2">
-                        <div className="flex items-center justify-between text-xs text-gray-600">
-                          <span>Playback Rate</span>
-                          <span>{playbackRate.toFixed(2)}x</span>
-                        </div>
-                        <Slider min={0.5} max={2} step={0.05} value={[playbackRate]} onValueChange={(v) => setPlaybackRate(v[0] || 1)} />
-                      </div>
-                      <Button variant="outline" className="w-full" onClick={() => setIsMuted((m) => !m)}>
-                        {isMuted ? <VolumeX className="w-4 h-4" /> : <Volume2 className="w-4 h-4" />}
-                        {isMuted ? "Unmute" : "Mute"}
-                      </Button>
-                    </div>
-
-                    <div className="space-y-3">
-                      <div className="text-sm font-medium flex items-center gap-2"><Palette className="w-4 h-4" />Video FX</div>
-                      {[
-                        ["Brightness", "brightness", 40, 180, 1],
-                        ["Contrast", "contrast", 40, 180, 1],
-                        ["Saturation", "saturation", 0, 220, 1],
-                        ["Blur", "blur", 0, 8, 0.1],
-                        ["Hue", "hue", -180, 180, 1],
-                        ["Zoom", "zoom", 1, 2, 0.01],
-                      ].map(([label, key, min, max, step]) => {
-                        const typedKey = key as keyof VideoFx;
-                        const currentValue = videoFx[typedKey];
-                        return (
-                          <div key={key} className="space-y-1.5">
-                            <div className="flex items-center justify-between text-xs text-gray-600">
-                              <span>{label}</span>
-                              <span>{currentValue}</span>
-                            </div>
-                            <Slider
-                              min={Number(min)}
-                              max={Number(max)}
-                              step={Number(step)}
-                              value={[currentValue]}
-                              onValueChange={(value) => setVideoFx((current) => ({ ...current, [typedKey]: value[0] ?? currentValue }))}
-                            />
-                          </div>
-                        );
-                      })}
-                    </div>
-
-                    <Button variant="outline" className="w-full" onClick={resetPreviewAdjustments}>
-                      <Gauge className="w-4 h-4" />
-                      Reset Preview Adjustments
-                    </Button>
-                  </CardContent>
-                </Card>
-
-                <Card>
-                  <CardHeader className="pb-3">
-                    <CardTitle className="text-base flex items-center gap-2">
-                      <Subtitles className="w-4 h-4" />
-                      Subtitle Control
-                    </CardTitle>
-                  </CardHeader>
-                  <CardContent className="space-y-3">
-                    <textarea
-                      value={captionText}
-                      onChange={(e) => setCaptionText(e.target.value)}
-                      placeholder="Edit subtitle script"
-                      className="w-full min-h-24 rounded-md border border-gray-200 px-3 py-2 text-sm focus:outline-none focus:ring-2 focus:ring-gray-900"
-                    />
-
-                    <div className="grid grid-cols-2 gap-2">
-                      <Select value={captionPosition} onValueChange={setCaptionPosition}>
-                        <SelectTrigger>
-                          <SelectValue placeholder="Position" />
-                        </SelectTrigger>
-                        <SelectContent>
-                          <SelectItem value="top">Top</SelectItem>
-                          <SelectItem value="middle">Middle</SelectItem>
-                          <SelectItem value="bottom">Bottom</SelectItem>
-                        </SelectContent>
-                      </Select>
-
-                      <Select value={exportPreset} onValueChange={setExportPreset}>
-                        <SelectTrigger>
-                          <SelectValue placeholder="Preset" />
-                        </SelectTrigger>
-                        <SelectContent>
-                          <SelectItem value="tiktok">TikTok</SelectItem>
-                          <SelectItem value="reels">Reels</SelectItem>
-                          <SelectItem value="shorts">Shorts</SelectItem>
-                        </SelectContent>
-                      </Select>
-                    </div>
-
-                    <div className="space-y-2">
-                      <div className="flex items-center justify-between text-xs text-gray-600">
-                        <span>Subtitle Size</span>
-                        <span>{subtitleSize}</span>
-                      </div>
-                      <Slider min={28} max={88} step={1} value={[subtitleSize]} onValueChange={(v) => setSubtitleSize(v[0] || 52)} />
-                    </div>
-
-                    <div className="space-y-2">
-                      <div className="flex items-center justify-between text-xs text-gray-600">
-                        <span>Vertical Offset</span>
-                        <span>{subtitleY}%</span>
-                      </div>
-                      <Slider min={10} max={85} step={1} value={[subtitleY]} onValueChange={(v) => setSubtitleY(v[0] || 78)} />
-                    </div>
-
-                    <div className="space-y-2">
-                      <div className="text-xs text-gray-600">Highlight words (click to toggle)</div>
-                      <div className="max-h-28 overflow-y-auto rounded-md border border-gray-200 p-2 flex flex-wrap gap-1.5">
-                        {subtitleWords.length === 0 ? (
-                          <span className="text-xs text-gray-500">No words yet.</span>
-                        ) : (
-                          subtitleWords.map((word, index) => {
-                            const cleaned = word.toLowerCase().replace(/[^a-z0-9']/g, "");
-                            const highlighted = cleaned ? highlightWords.includes(cleaned) : false;
-                            return (
-                              <button
-                                key={`${word}-${index}`}
-                                type="button"
-                                onClick={() => toggleHighlightedWord(word)}
-                                className={`px-1.5 py-0.5 rounded text-xs border ${
-                                  highlighted ? "bg-yellow-100 border-yellow-300 text-yellow-900" : "bg-white border-gray-200 text-gray-700"
-                                }`}
-                              >
-                                {word}
-                              </button>
-                            );
-                          })
-                        )}
-                      </div>
-                    </div>
-
-                    <Button onClick={handleUpdateCaptions} disabled={isSaving || !selectedClip} className="w-full">
-                      Save Subtitle Changes
-                    </Button>
-                  </CardContent>
-                </Card>
-              </div>
-            </div>
-
-            <Card>
-              <CardHeader>
-                <CardTitle className="text-base flex items-center gap-2">
-                  <Clapperboard className="w-4 h-4" />
-                  Clips
-                </CardTitle>
-              </CardHeader>
-              <CardContent className="space-y-3">
-                {mergeSelection.length >= 2 && (
-                  <div className="flex justify-end">
-                    <Button variant="outline" onClick={handleMerge} disabled={isSaving}>
-                      Merge Selected ({mergeSelection.length})
-                    </Button>
-                  </div>
-                )}
-                <div className="grid grid-cols-1 md:grid-cols-2 xl:grid-cols-3 gap-3">
-                  {clips.map((clip) => {
-                    const isActive = clip.id === selectedClipId;
-                    const isSelectedForMerge = mergeSelection.includes(clip.id);
-                    return (
-                      <button
-                        key={clip.id}
-                        type="button"
-                        onClick={() => setSelectedClipId(clip.id)}
-                        className={`text-left rounded-lg border p-3 transition ${
-                          isActive ? "border-black bg-gray-50" : "border-gray-200 hover:border-gray-400"
-                        }`}
-                      >
-                        <div className="flex items-start justify-between gap-2">
-                          <div>
-                            <p className="font-medium text-sm text-black">Clip {clip.clip_order}</p>
-                            <p className="text-xs text-gray-500">{clip.start_time} - {clip.end_time}</p>
-                            <p className="text-xs text-gray-500">{formatDuration(clip.duration)}</p>
-                          </div>
-                          <label className="flex items-center gap-1 text-xs text-gray-600" onClick={(e) => e.stopPropagation()}>
-                            <input type="checkbox" checked={isSelectedForMerge} onChange={() => toggleMergeSelection(clip.id)} />
-                            Merge
-                          </label>
-                        </div>
-                      </button>
-                    );
-                  })}
-                </div>
+          <div className="w-full p-8 flex items-center justify-center">
+            <Card className="bg-[#1a1a1c] border-[#28282c] text-white">
+              <CardContent className="p-8 text-center space-y-3">
+                <p className="text-lg font-semibold">This editor is available once processing completes.</p>
+                <p className="text-gray-400">Current status: {task.status}</p>
+                <Link href={`/tasks/${task.id}`}>
+                  <Button variant="outline" className="border-gray-700 hover:bg-gray-800">Return to Task</Button>
+                </Link>
               </CardContent>
             </Card>
+          </div>
+        ) : clips.length === 0 ? (
+           <div className="w-full p-8 flex items-center justify-center">
+             <Card className="bg-[#1a1a1c] border-[#28282c] text-white">
+               <CardContent className="p-8 text-center space-y-3">
+                 <p className="text-lg font-semibold">No clips to edit yet.</p>
+                 <Link href={`/tasks/${task.id}`}>
+                   <Button variant="outline" className="border-gray-700 hover:bg-gray-800">Return to Task</Button>
+                 </Link>
+               </CardContent>
+             </Card>
+           </div>
+        ) : (
+          <>
+            <div className="w-full xl:w-[45%] flex flex-col bg-black border-r border-[#28282c] relative shrink-0">
+              {selectedClip ? (
+                <div 
+                  className="h-full w-full flex items-center justify-center relative overflow-hidden group cursor-pointer"
+                  onClick={togglePlay}
+                >
+                  <video
+                    ref={videoRefA}
+                    key={`${selectedClip.id}-A`}
+                    src={getClipUrl(selectedClip.video_url)}
+                    controls={false}
+                    muted={activePlayer !== 'A'}
+                    className={`absolute inset-0 w-full h-full max-h-[85vh] object-contain transition-opacity duration-150 ${activePlayer === 'A' ? 'opacity-100 z-10' : 'opacity-0 z-0'}`}
+                  />
+
+                  <video
+                    ref={videoRefB}
+                    key={`${selectedClip.id}-B`}
+                    src={getClipUrl(selectedClip.video_url)}
+                    controls={false}
+                    muted={activePlayer !== 'B'}
+                    className={`absolute inset-0 w-full h-full max-h-[85vh] object-contain transition-opacity duration-150 ${activePlayer === 'B' ? 'opacity-100 z-10' : 'opacity-0 z-0'}`}
+                  />
+                  
+                  {/* Play/Pause overlay indicator */}
+                  <div className={`absolute inset-0 flex items-center justify-center pointer-events-none transition-opacity duration-300 z-20 ${isPlaying ? 'opacity-0' : 'opacity-100 bg-black/30'}`}>
+                    <div className="w-16 h-16 rounded-full bg-blue-600/80 flex items-center justify-center text-white shadow-lg backdrop-blur-sm">
+                      <Play className="w-8 h-8 ml-1" />
+                    </div>
+                  </div>
+
+                  {captionText && (
+                    <div
+                      className={`absolute flex items-center justify-center select-none ${isDragging ? "cursor-grabbing" : "cursor-grab"}`}
+                      style={{
+                        top: `${subtitleY}%`,
+                        left: `${subtitleX}%`,
+                        transform: 'translate(-50%, -50%)',
+                        fontFamily: fontFamily,
+                        fontWeight: 700,
+                        fontSize: `${subtitleSize / 2.5}px`,
+                        lineHeight: 1,
+                        textShadow: '2px 2px 0 #000, -2px -2px 0 #000, 2px -2px 0 #000, -2px 2px 0 #000',
+                        color: '#fff',
+                        whiteSpace: 'nowrap',
+                        touchAction: 'none'
+                      }}
+                      onPointerDown={handlePointerDown}
+                      onPointerMove={handlePointerMove}
+                      onPointerUp={handlePointerUp}
+                      onPointerCancel={handlePointerUp}
+                    >
+                      {activeSubtitleWords.length > 0 ? (
+                        activeSubtitleWords.map((word, index) => (
+                          <span key={`${word}-${index}`} style={{ marginRight: index === activeSubtitleWords.length - 1 ? 0 : '0.25em' }}>
+                            {word}
+                          </span>
+                        ))
+                      ) : (
+                        <span>Subtitle preview</span>
+                      )}
+                    </div>
+                  )}
+                </div>
+              ) : (
+                <div className="flex items-center justify-center h-full text-sm text-gray-500">Select a clip to start editing.</div>
+              )}
+            </div>
+
+            <div className="w-full xl:w-[55%] flex flex-col bg-[#121214] min-h-0">
+              
+              <div className="flex-1 flex flex-col xl:flex-row border-b border-[#28282c] min-h-[300px]">
+                
+                <div className="flex-1 border-r border-[#28282c] p-4 flex flex-col gap-4 overflow-y-auto">
+                  <h3 className="font-semibold text-white">Subtitles & Text</h3>
+                  {selectedClip && (
+                    <>
+                      <div className="space-y-1">
+                        <label className="text-xs text-gray-400">Font Family</label>
+                        <Select value={fontFamily} onValueChange={setFontFamily}>
+                          <SelectTrigger className="w-full bg-[#1a1a1c] border-[#28282c] text-gray-200">
+                            <SelectValue placeholder="Select Font" />
+                          </SelectTrigger>
+                          <SelectContent className="bg-[#1a1a1c] border-[#28282c] text-gray-200">
+                            {FONTS.map(f => (
+                              <SelectItem key={f} value={f} style={{ fontFamily: f }}>{f}</SelectItem>
+                            ))}
+                          </SelectContent>
+                        </Select>
+                      </div>
+
+                      <div className="space-y-1">
+                        <div className="flex items-center justify-between text-xs text-gray-400">
+                          <span>Subtitle Size</span>
+                          <span>{subtitleSize}</span>
+                        </div>
+                        <Slider min={28} max={88} step={1} value={[subtitleSize]} onValueChange={(v) => setSubtitleSize(v[0] || 52)} className="py-2" />
+                      </div>
+
+                      <textarea
+                        value={captionText}
+                        onChange={(e) => setCaptionText(e.target.value)}
+                        placeholder="Edit subtitle script (Auto-syncs in timeline)"
+                        className="w-full flex-1 rounded-md bg-[#1a1a1c] border border-[#28282c] px-3 py-2 text-sm text-gray-200 focus:outline-none focus:ring-1 focus:ring-blue-500 resize-none min-h-[100px]"
+                      />
+                    </>
+                  )}
+                </div>
+
+                <div className="flex-1 p-4 flex flex-col gap-4 overflow-y-auto bg-[#1a1a1c]">
+                  <h2 className="font-semibold text-white flex items-center gap-2">
+                    <Clapperboard className="w-4 h-4" />
+                    Clip Selection
+                  </h2>
+                  <div className="grid grid-cols-2 gap-2">
+                    {clips.map((clip) => {
+                      const isActive = clip.id === selectedClipId;
+                      return (
+                        <button
+                          key={clip.id}
+                          type="button"
+                          onClick={() => setSelectedClipId(clip.id)}
+                          className={`text-left rounded-lg border p-3 transition ${
+                            isActive ? "border-blue-500 bg-blue-500/10" : "border-[#28282c] hover:border-gray-600 bg-[#121214]"
+                          }`}
+                        >
+                          <p className="font-medium text-sm text-gray-200">Clip {clip.clip_order}</p>
+                          <p className="text-xs text-gray-500">{formatDuration(clip.duration)}</p>
+                        </button>
+                      );
+                    })}
+                  </div>
+                </div>
+              </div>
+
+              <div className="h-[400px] p-4 flex flex-col overflow-hidden bg-[#121214] shrink-0">
+                 {selectedClip ? (
+                   <>
+                     <div className="flex justify-between items-center mb-2">
+                        <span className="text-sm font-semibold text-gray-300">Timeline</span>
+                        <Button onClick={() => handleSplitNLE(currentTime)} size="sm" variant="secondary" className="bg-[#28282c] hover:bg-[#323238] text-white">
+                          <Scissors className="w-3.5 h-3.5 mr-2" /> Split at Playhead
+                        </Button>
+                     </div>
+                     <Timeline
+                        duration={videoSegments.reduce((a, b) => a + b.duration, 0)}
+                        currentTime={currentTime}
+                        videoSegments={videoSegments}
+                        onVideoSegmentsChange={setVideoSegments}
+                        subtitleChunks={subtitleChunks}
+                        onSubtitleChunksChange={setSubtitleChunks}
+                        onSeek={seekTo}
+                        onSplitAtPlayhead={() => handleSplitNLE(currentTime)}
+                     />
+                   </>
+                 ) : (
+                   <div className="w-full h-full border border-dashed border-[#28282c] rounded-lg flex items-center justify-center text-gray-600 text-sm">
+                     Timeline available after selecting a clip
+                   </div>
+                 )}
+              </div>
+
+            </div>
           </>
         )}
       </div>

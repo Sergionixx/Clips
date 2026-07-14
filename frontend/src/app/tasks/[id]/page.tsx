@@ -57,6 +57,7 @@ import { Progress } from "@/components/ui/progress";
 import Link from "next/link";
 import DynamicVideoPlayer from "@/components/dynamic-video-player";
 import { TranscriptPreview } from "@/components/transcript-preview";
+import { EditCaptionsDialog } from "@/components/edit-captions-dialog";
 
 interface Clip {
   id: string;
@@ -87,9 +88,11 @@ interface TaskDetails {
   source_id: string;
   source_title: string;
   source_type: string;
+  source_url?: string;
   status: string;
   progress?: number;
   progress_message?: string;
+  error_code?: string;
   clips_count: number;
   created_at: string;
   updated_at: string;
@@ -637,6 +640,43 @@ export default function TaskPage() {
     void handleExportClip(clip.id, clip.filename);
   };
 
+  const getTaskErrorDetails = () => {
+    const errorCode = task?.error_code || "";
+    const progressMsg = task?.progress_message || "";
+
+    if (errorCode.includes("no_voices") || errorCode.includes("Sin voces") || progressMsg.includes("Sin voces") || progressMsg.includes("no voice")) {
+      return {
+        title: "Sin voces detectadas",
+        body: "El video no contiene voces o diálogos audibles. Solo se pueden procesar videos con contenido hablado.",
+      };
+    }
+    if (errorCode.includes("too_short") || progressMsg.includes("too short")) {
+      return {
+        title: "Video demasiado corto",
+        body: "El video es demasiado corto para generar clips.",
+      };
+    }
+    if (errorCode.includes("download") || progressMsg.includes("download")) {
+      return {
+        title: "Error de descarga",
+        body: "No se pudo descargar o acceder al video. Verifica que el archivo exista y sea accesible.",
+      };
+    }
+    // Default: show the raw error info
+    return {
+      title: errorCode || "Error de procesamiento",
+      body: progressMsg || "Ocurrió un error inesperado al procesar el video. Intenta de nuevo o contacta soporte.",
+    };
+  };
+
+  const getSourceFileName = () => {
+    const url = task?.source_url || "";
+    if (url.startsWith("upload://")) {
+      return url.replace("upload://", "");
+    }
+    return url.split("/").pop() || url;
+  };
+
   if (isLoading) {
     return (
       <div className="min-h-screen bg-white p-4">
@@ -787,14 +827,6 @@ export default function TaskPage() {
                     {task.status}
                   </Badge>
                 )}
-                {task.status === "completed" && clips.length > 0 && (
-                  <Link href={`/tasks/${task.id}/edit`}>
-                    <Button size="sm" variant="outline">
-                      <Clapperboard className="w-4 h-4" />
-                      Open Editor
-                    </Button>
-                  </Link>
-                )}
                 {(task.status === "queued" || task.status === "processing") && (
                   <Button
                     size="sm"
@@ -907,12 +939,20 @@ export default function TaskPage() {
                           {clip.text && (
                             <TranscriptPreview text={clip.text} clipTitle={`Clip ${clip.clip_order}`} />
                           )}
-                          <Button size="sm" variant="outline" asChild>
-                            <a href={getClipUrl(clip.video_url)} download={clip.filename}>
-                              <Download className="w-4 h-4" />
-                              Download
-                            </a>
-                          </Button>
+                          <div className="flex flex-wrap gap-2">
+                            <Link href={`/tasks/${params.id}/edit`}>
+                              <Button size="sm" variant="outline">
+                                <Clapperboard className="w-4 h-4 mr-1" />
+                                Open Editor
+                              </Button>
+                            </Link>
+                            <Button size="sm" variant="outline" asChild>
+                              <a href={getClipUrl(clip.video_url)} download={clip.filename}>
+                                <Download className="w-4 h-4" />
+                                Download
+                              </a>
+                            </Button>
+                          </div>
                         </div>
                       </div>
                     </CardContent>
@@ -936,7 +976,32 @@ export default function TaskPage() {
                 <AlertCircle className="w-12 h-12 mx-auto mb-2" />
                 <h2 className="text-xl font-semibold">Processing Failed</h2>
               </div>
-              <p className="text-gray-600 mb-4">There was an error processing your video. Please try again.</p>
+              <div className="mb-4 space-y-2">
+                <p className="text-muted-foreground">There was an error processing your video.</p>
+                <Alert className="border-red-200 bg-red-50 text-red-900 text-left">
+                  <AlertCircle className="h-4 w-4" />
+                  <AlertDescription>
+                    <div className="font-medium">{getTaskErrorDetails().title}</div>
+                    <div className="text-sm text-red-800">{getTaskErrorDetails().body}</div>
+                  </AlertDescription>
+                </Alert>
+                {task?.source_url && (
+                  <div className="mt-4 p-3 bg-muted rounded-md border border-border/50 text-sm text-left flex justify-between items-center">
+                    <div>
+                      <span className="text-muted-foreground mr-2">Video original:</span>
+                      {task.source_url.startsWith("http") ? (
+                        <a href={task.source_url} target="_blank" rel="noopener noreferrer" className="text-primary hover:underline font-medium break-all">
+                          {task.source_url}
+                        </a>
+                      ) : (
+                        <a href={`/api/uploads/${getSourceFileName()}`} target="_blank" rel="noopener noreferrer" className="text-primary hover:underline font-medium break-all">
+                          {getSourceFileName()}
+                        </a>
+                      )}
+                    </div>
+                  </div>
+                )}
+              </div>
               <Link href="/">
                 <Button>
                   <ArrowLeft className="w-4 h-4" />
@@ -1307,17 +1372,12 @@ export default function TaskPage() {
                           </Select>
                         </div>
 
-                        <Button
-                          size="sm"
-                          variant="outline"
-                          onClick={() => {
-                            setEditingClipId(editingClipId === clip.id ? null : clip.id);
-                            setCaptionText(clip.text || "");
-                          }}
-                        >
-                          <Scissors className="w-4 h-4" />
-                          Edit
-                        </Button>
+                        <Link href={`/tasks/${task.id}/edit`}>
+                          <Button size="sm" variant="outline">
+                            <Clapperboard className="w-4 h-4 mr-1" />
+                            Open Editor
+                          </Button>
+                        </Link>
 
                         <Button
                           size="sm"
@@ -1329,68 +1389,6 @@ export default function TaskPage() {
                           <Trash2 className="w-4 h-4" />
                         </Button>
                       </div>
-
-                      {editingClipId === clip.id && (
-                        <div className="mt-4 p-3 border rounded-lg space-y-3 bg-gray-50">
-                          <div className="grid grid-cols-1 md:grid-cols-3 gap-2">
-                            <Input
-                              value={startOffset}
-                              onChange={(e) => setStartOffset(e.target.value)}
-                              placeholder="Start trim (sec)"
-                            />
-                            <Input
-                              value={endOffset}
-                              onChange={(e) => setEndOffset(e.target.value)}
-                              placeholder="End trim (sec)"
-                            />
-                            <Button size="sm" onClick={() => handleTrimClip(clip.id)}>
-                              <Scissors className="w-4 h-4" />
-                              Trim
-                            </Button>
-                          </div>
-                          <div className="grid grid-cols-1 md:grid-cols-3 gap-2">
-                            <Input
-                              value={splitTime}
-                              onChange={(e) => setSplitTime(e.target.value)}
-                              placeholder="Split at (sec)"
-                            />
-                            <Button size="sm" variant="outline" onClick={() => handleSplitClip(clip.id)}>
-                              <SplitSquareVertical className="w-4 h-4" />
-                              Split
-                            </Button>
-                            <Button size="sm" variant="outline" onClick={() => handleTrimClip(clip.id)}>
-                              <RefreshCw className="w-4 h-4" />
-                              Regenerate
-                            </Button>
-                          </div>
-                          <div className="grid grid-cols-1 md:grid-cols-3 gap-2">
-                            <Input
-                              value={captionText}
-                              onChange={(e) => setCaptionText(e.target.value)}
-                              placeholder="Caption text"
-                            />
-                            <Select value={captionPosition} onValueChange={setCaptionPosition}>
-                              <SelectTrigger>
-                                <SelectValue placeholder="Caption position" />
-                              </SelectTrigger>
-                              <SelectContent>
-                                <SelectItem value="top">Top</SelectItem>
-                                <SelectItem value="middle">Middle</SelectItem>
-                                <SelectItem value="bottom">Bottom</SelectItem>
-                              </SelectContent>
-                            </Select>
-                            <Input
-                              value={highlightWords}
-                              onChange={(e) => setHighlightWords(e.target.value)}
-                              placeholder="Highlights: word1, word2"
-                            />
-                          </div>
-                          <Button size="sm" variant="outline" onClick={() => handleUpdateCaptions(clip.id)}>
-                            <Subtitles className="w-4 h-4" />
-                            Update Captions
-                          </Button>
-                        </div>
-                      )}
                     </div>
                   </div>
                 </CardContent>

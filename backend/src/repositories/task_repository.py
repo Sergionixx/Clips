@@ -347,7 +347,7 @@ class TaskRepository:
                 FROM tasks t
                 LEFT JOIN sources s ON t.source_id = s.id
                 WHERE t.user_id = :user_id
-                ORDER BY t.created_at DESC
+                ORDER BY t.created_at ASC
                 LIMIT :limit
             """),
             {"user_id": user_id, "limit": limit},

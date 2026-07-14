@@ -19,6 +19,7 @@ import time
 import cv2
 
 import assemblyai as aai
+from faster_whisper import WhisperModel
 import httpx
 import srt
 from datetime import timedelta
@@ -204,67 +205,103 @@ def _assemblyai_speech_model_value(speech_model: str):
 
 
 def get_video_transcript(video_path: Path, speech_model: str = "universal") -> str:
-    """Get transcript using AssemblyAI with word-level timing for precise subtitles."""
+    """Get transcript using Faster-Whisper (local) or AssemblyAI."""
     logger.info(f"Getting transcript for: {video_path}")
-
-    # Configure AssemblyAI
     runtime_config = get_config()
-    aai.settings.api_key = runtime_config.assembly_ai_api_key
-    aai.settings.http_timeout = runtime_config.assembly_ai_http_timeout_seconds
-    transcriber = aai.Transcriber()
-
-    # Request word-level timestamps for precise subtitle sync
-    speech_model_value = _assemblyai_speech_model_value(speech_model)
-
-    config_obj = aai.TranscriptionConfig(
-        speaker_labels=True,
-        punctuate=True,
-        format_text=True,
-        speech_model=speech_model_value,
-    )
 
     try:
-        logger.info("Starting AssemblyAI transcription")
+        logger.info("Starting Faster-Whisper transcription")
         transcription_media_path = _prepare_audio_for_transcription(video_path)
-        transcript = None
-        for attempt in range(1, 4):
-            try:
-                transcript = _submit_and_wait_for_assemblyai_transcript(
-                    transcriber,
-                    transcription_media_path,
-                    config_obj,
-                    runtime_config.assembly_ai_http_timeout_seconds,
-                )
-                break
-            except (httpx.TimeoutException, TimeoutError):
-                logger.warning(
-                    "AssemblyAI transcription timed out on attempt %s/3",
-                    attempt,
-                )
-                if attempt == 3:
-                    raise
-
-        if transcript is None:
-            raise RuntimeError("AssemblyAI transcription did not return a transcript")
-
-        if transcript.status == aai.TranscriptStatus.error:
-            logger.error(f"AssemblyAI transcription failed: {transcript.error}")
-            raise Exception(f"Transcription failed: {transcript.error}")
-
+        
+        model_size = runtime_config.whisper_model or "base"
+        language = runtime_config.whisper_language or "es"
+        
+        # Determine compute type based on availability
+        import torch
+        device = "cuda" if torch.cuda.is_available() else "cpu"
+        compute_type = "float16" if device == "cuda" else "int8"
+        
+        logger.info(f"Loading WhisperModel '{model_size}' on {device} ({compute_type}) for language '{language}'")
+        model = WhisperModel(model_size, device=device, compute_type=compute_type)
+        segments, info = model.transcribe(str(transcription_media_path), word_timestamps=True, language=language)
+        
+        class FakeTranscript:
+            pass
+        
+        transcript = FakeTranscript()
+        transcript.words = []
+        transcript.utterances = []
+        transcript.status = "completed"
+        full_text = []
+        
+        try:
+            for segment in segments:
+                full_text.append(segment.text)
+                segment_words = []
+                if segment.words:
+                    for w in segment.words:
+                        class FakeWord:
+                            text = w.word.strip()
+                            start = int(w.start * 1000)
+                            end = int(w.end * 1000)
+                            confidence = w.probability
+                            speaker = None
+                        fake_w = FakeWord()
+                        transcript.words.append(fake_w)
+                        segment_words.append(fake_w)
+                
+                class FakeUtterance:
+                    text = segment.text
+                    start = int(segment.start * 1000)
+                    end = int(segment.end * 1000)
+                    speaker = None
+                    words = segment_words
+                transcript.utterances.append(FakeUtterance())
+        except Exception as iter_e:
+            logger.warning(f"Faster-Whisper iteration failed with word_timestamps=True ({iter_e}). Retrying with word_timestamps=False.")
+            # Re-run transcription without word timestamps to avoid alignment crashes
+            segments, info = model.transcribe(str(transcription_media_path), word_timestamps=False, language=language)
+            transcript.words = []
+            transcript.utterances = []
+            full_text = []
+            for segment in segments:
+                full_text.append(segment.text)
+                segment_words = []
+                # Estimate word timestamps by splitting the segment duration evenly
+                words = segment.text.split()
+                if words:
+                    duration_per_word = (segment.end - segment.start) / len(words)
+                    for i, w in enumerate(words):
+                        class FakeWord:
+                            text = w.strip()
+                            start = int((segment.start + i * duration_per_word) * 1000)
+                            end = int((segment.start + (i + 1) * duration_per_word) * 1000)
+                            confidence = 0.5
+                            speaker = None
+                        fake_w = FakeWord()
+                        transcript.words.append(fake_w)
+                        segment_words.append(fake_w)
+                
+                class FakeUtterance:
+                    text = segment.text
+                    start = int(segment.start * 1000)
+                    end = int(segment.end * 1000)
+                    speaker = None
+                    words = segment_words
+                transcript.utterances.append(FakeUtterance())
+            
+        transcript.text = " ".join(full_text)
+        
         formatted_lines = format_transcript_for_analysis(transcript)
-
-        # Cache the raw transcript for subtitle generation
         cache_transcript_data(video_path, transcript)
-
+        
         result = "\n".join(formatted_lines)
-        logger.info(
-            f"Transcript formatted: {len(formatted_lines)} segments, {len(result)} chars"
-        )
+        logger.info(f"Faster-Whisper Transcript formatted: {len(formatted_lines)} segments")
         return result
-
+        
     except Exception as e:
-        logger.error(f"Error in transcription: {e}")
-        raise
+        logger.error(f"Faster-Whisper transcription failed: {e}")
+        raise RuntimeError(f"Transcription failed: {str(e)}") from e
 
 
 def cache_transcript_data(video_path: Path, transcript) -> None:
@@ -445,19 +482,15 @@ def detect_optimal_crop_region(
     video_path: Path,
     start_time: float,
     end_time: float,
-    target_ratio: float = 9 / 16,
 ) -> Tuple[int, int, int, int]:
     """Detect optimal crop region using improved face detection."""
     try:
         original_width, original_height = ffprobe_video_size(video_path)
 
-        # Calculate target dimensions and ensure they're even
-        if original_width / original_height > target_ratio:
-            new_width = round_to_even(int(original_height * target_ratio))
-            new_height = round_to_even(original_height)
-        else:
-            new_width = round_to_even(original_width)
-            new_height = round_to_even(int(original_width / target_ratio))
+        # 160% zoom width, original height for letterboxing
+        zoom_factor = 1.6
+        new_width = round_to_even(int(original_width / zoom_factor))
+        new_height = round_to_even(original_height)
 
         # Try improved face detection
         face_centers = detect_faces_in_clip(video_path, start_time, end_time)
@@ -1426,15 +1459,17 @@ def build_assemblyai_ass_subtitles(
     caption_cues: Optional[List[Dict[str, Any]]] = None,
     hook_title: Optional[str] = None,
     include_captions: bool = True,
+    subtitle_position: str = "bottom",
+    highlight_words: Optional[List[str]] = None,
 ) -> bool:
     """Generate animated word-synced ASS subtitles from cached AssemblyAI words.
 
     Renders OpusClip-style captions: a per-word active highlight that pops, an
     accent colour on emphasised power/keyword words, contextual emojis, a thick
     scaled outline + drop shadow, and an optional pill behind the active word.
-    When ``hook_title`` is set, an AI-written headline is burned into the top
-    safe area while the hook plays out (it renders even when word-synced
-    captions are unavailable or disabled via ``include_captions``).
+    
+    subtitle_position can be 'top', 'center', or 'bottom'.
+    highlight_words is a list of words to force-highlight in emphasis colour.
     """
     transcript_data = load_cached_transcript_data(video_path)
 
@@ -1483,6 +1518,10 @@ def build_assemblyai_ass_subtitles(
     shadow_px = max(2, font_px // 20) if template.get("shadow") else 0
     box_bord = max(outline_px + 2, font_px // 5)
     pos_y = float(template.get("position_y", 0.80))
+    # Override with explicit subtitle_position parameter
+    _position_to_y = {"top": 0.18, "center": 0.52, "bottom": 0.82}
+    if subtitle_position and subtitle_position in _position_to_y:
+        pos_y = _position_to_y[subtitle_position]
     est_text_height = int(font_px * 1.5)
     y_pos = get_safe_vertical_position(video_height, est_text_height, pos_y)
     font_name = ass_font_name(effective_font_family)
@@ -1516,6 +1555,7 @@ def build_assemblyai_ass_subtitles(
         caption_cues,
         enable_emoji=enable_emoji,
         enable_emphasis=enable_emphasis,
+        highlight_words=highlight_words,
     )
 
     max_words = max(1, int(template.get("max_words_per_line", 4) or 4))
@@ -1578,11 +1618,30 @@ Format: Layer, Start, End, Style, Name, MarginL, MarginR, MarginV, Effect, Text
     line_entrance = "\\fscx92\\fscy92\\t(0,140,\\fscx100\\fscy100)" if word_pop else ""
 
     events: List[str] = []
-    total = len(relevant_words)
-    for chunk_start in range(0, total, chunk_size):
-        chunk = relevant_words[chunk_start : chunk_start + chunk_size]
-        indices = list(range(chunk_start, chunk_start + len(chunk)))
-        chunk_end = float(chunk[-1]["end"])
+    
+    # Smart chunking: break chunk if max_words reached, OR if silence > 0.4s
+    chunks = []
+    current_chunk = []
+    for word in relevant_words:
+        if not current_chunk:
+            current_chunk.append(word)
+            continue
+        prev_word = current_chunk[-1]
+        gap = float(word["start"]) - float(prev_word["end"])
+        if len(current_chunk) >= max_words or gap > 0.4:
+            chunks.append(current_chunk)
+            current_chunk = [word]
+        else:
+            current_chunk.append(word)
+    if current_chunk:
+        chunks.append(current_chunk)
+
+    global_word_idx = 0
+    for chunk in chunks:
+        indices = list(range(global_word_idx, global_word_idx + len(chunk)))
+        global_word_idx += len(chunk)
+        chunk_start_time = float(chunk[0]["start"])
+        chunk_end_time = float(chunk[-1]["end"])
 
         if animation == "karaoke":
             for local_i, word in enumerate(chunk):
@@ -1590,7 +1649,7 @@ Format: Layer, Start, End, Style, Name, MarginL, MarginR, MarginV, Effect, Text
                 end = (
                     float(chunk[local_i + 1]["start"])
                     if local_i + 1 < len(chunk)
-                    else chunk_end
+                    else chunk_end_time
                 )
                 if end <= start:
                     end = start + 0.05
@@ -1607,8 +1666,8 @@ Format: Layer, Start, End, Style, Name, MarginL, MarginR, MarginV, Effect, Text
                     f"Dialogue: 0,{ass_timestamp(start)},{ass_timestamp(end)},Default,,0,0,0,,{line_prefix}{entrance}{line}"
                 )
         else:
-            start = float(chunk[0]["start"])
-            end = chunk_end
+            start = chunk_start_time
+            end = chunk_end_time
             if end <= start:
                 end = start + 0.05
             spans = []
@@ -1939,20 +1998,18 @@ def detect_speaker_reframe_plan(
 
 
 def compute_vertical_crop_dims(
-    width: int, height: int, target_ratio: float = 9 / 16
+    width: int, height: int, zoom_factor: float = 1.6
 ) -> Tuple[int, int]:
-    """Even-dimensioned 9:16 crop box that fits inside a source frame."""
+    """Calculate crop box with zoom, keeping original height for letterboxing."""
     if width <= 0 or height <= 0:
         return width, height
-    if width / height > target_ratio:
-        crop_w = round_to_even(int(height * target_ratio))
-        crop_h = round_to_even(height)
-    else:
-        crop_w = round_to_even(width)
-        crop_h = round_to_even(int(width / target_ratio))
+        
+    crop_w = int(width / zoom_factor)
+    crop_h = height
+    
     return (
-        max(2, min(crop_w, round_to_even(width))),
-        max(2, min(crop_h, round_to_even(height))),
+        max(2, min(round_to_even(crop_w), round_to_even(width))),
+        max(2, min(round_to_even(crop_h), round_to_even(height))),
     )
 
 
@@ -2428,7 +2485,7 @@ def build_vertical_compositor_filter(
         "[bgsrc]scale=540:960:force_original_aspect_ratio=increase,crop=540:960,"
         f"gblur=sigma={blur_sigma}:steps=2,scale=1080:1920:flags=bilinear,setsar=1[bg];"
         f"[crsrc]{crop_chain}[face];"
-        "[ftsrc]scale=1080:1920:force_original_aspect_ratio=decrease:flags=lanczos,"
+        "[ftsrc]crop=iw*0.8:ih*0.8:iw*0.1:ih*0.1,scale=1080:1920:force_original_aspect_ratio=decrease:flags=lanczos,"
         "scale=trunc(iw/2)*2:trunc(ih/2)*2,setsar=1[fit];"
         f"[bg][face]overlay=0:0:enable='{face_en}'[t1];"
         f"[t1][fit]overlay=(W-w)/2:(H-h)/2:enable='{fit_en}'[vout]"
@@ -2452,7 +2509,7 @@ def build_vertical_filter_plan(
     # slow punch-in so the frame still breathes.
     if crop_w >= width:
         sx, sy, sw, sh = detect_optimal_crop_region(input_path, 0, min(duration, 12.0))
-        tail = kenburns_zoom_fragment(duration) or "scale=1080:1920:flags=lanczos,setsar=1"
+        tail = kenburns_zoom_fragment(duration) or "scale=1080:1920:force_original_aspect_ratio=decrease,pad=1080:1920:(ow-iw)/2:(oh-ih)/2,setsar=1"
         return (f"crop={sw}:{sh}:{sx}:{sy},{tail}", "vf")
 
     # One fast decode pass yields both the face track and the scene cuts.
@@ -2469,7 +2526,7 @@ def build_vertical_filter_plan(
         x_expr = build_smooth_pan_expression(keys)
         crop_chain = (
             f"crop={crop_w}:{crop_h}:x='{x_expr}':y=0,"
-            "scale=1080:1920:flags=lanczos,setsar=1"
+            "scale=1080:1920:force_original_aspect_ratio=decrease,pad=1080:1920:(ow-iw)/2:(oh-ih)/2,setsar=1"
         )
     else:
         if keys:
@@ -2480,7 +2537,7 @@ def build_vertical_filter_plan(
             sx, _, _, _ = detect_optimal_crop_region(input_path, 0, min(duration, 12.0))
             static_x = clamp_even(sx, 0, max(0, width - crop_w))
         crop_chain = (
-            f"crop={crop_w}:{crop_h}:{static_x}:0,scale=1080:1920:flags=lanczos,setsar=1"
+            f"crop={crop_w}:{crop_h}:{static_x}:0,scale=1080:1920:force_original_aspect_ratio=decrease,pad=1080:1920:(ow-iw)/2:(oh-ih)/2,setsar=1"
         )
 
     # Decide the layout over time. All-face clips skip the compositor (cheaper).
@@ -2576,7 +2633,7 @@ def render_reframed_clip_ffmpeg(
     if plan and plan["mode"] == "pan":
         video_filter = (
             f"crop={plan['crop_w']}:{plan['crop_h']}:x='{plan['x_expression']}':y=0,"
-            "scale=1080:1920:flags=lanczos,setsar=1"
+            "scale=1080:1920:force_original_aspect_ratio=decrease,pad=1080:1920:(ow-iw)/2:(oh-ih)/2,setsar=1"
         )
         if subs:
             video_filter = f"{video_filter},{subs}"
@@ -3118,6 +3175,8 @@ def create_optimized_clip(
     output_format: str = "vertical",
     keep_ranges: Optional[List[Tuple[float, float]]] = None,
     hook_title: Optional[str] = None,
+    subtitle_position: str = "bottom",
+    highlight_words: Optional[List[str]] = None,
 ) -> bool:
     """Create clip with optional subtitles. output_format: 'vertical' (9:16) or 'original' (keep source size)."""
     try:
@@ -3211,6 +3270,8 @@ def create_optimized_clip(
                 effective_keep_ranges,
                 hook_title=hook_title,
                 include_captions=add_subtitles,
+                subtitle_position=subtitle_position,
+                highlight_words=highlight_words,
             ):
                 burn_ass_path = ass_path
                 fonts_dir = ass_fonts_dir(
@@ -3318,7 +3379,7 @@ def create_clips_from_segments(
                 caption_template,
                 output_format,
                 keep_ranges,
-                hook_title=segment.get("hook_title"),
+                hook_title=None,
             )
 
             if success:
