@@ -56,6 +56,7 @@ export function Timeline({
   
   const [activeSubId, setActiveSubId] = useState<string | null>(null);
   const [activeSegId, setActiveSegId] = useState<string | null>(null);
+  const [editingChunkId, setEditingChunkId] = useState<string | null>(null);
   
   const [dragInitialChunk, setDragInitialChunk] = useState<SubtitleChunk | null>(null);
   const [dragInitialSeg, setDragInitialSeg] = useState<VideoSegment | null>(null);
@@ -462,10 +463,36 @@ export function Timeline({
                   onMouseDown={(e) => handleMouseDown(e, "subTrimStart", chunk.id)}
                 />
                 
-                <div className="flex-1 overflow-hidden cursor-grab active:cursor-grabbing flex items-center justify-center">
-                  <span className="text-[10px] text-emerald-200 px-1 truncate pointer-events-none">
-                    {chunk.text}
-                  </span>
+                <div 
+                  className="flex-1 overflow-hidden cursor-grab active:cursor-grabbing flex items-center justify-center"
+                  onDoubleClick={(e) => {
+                    e.stopPropagation();
+                    setEditingChunkId(chunk.id);
+                  }}
+                >
+                  {editingChunkId === chunk.id ? (
+                    <input
+                      autoFocus
+                      type="text"
+                      className="w-full bg-transparent text-[10px] text-white text-center outline-none px-1"
+                      defaultValue={chunk.text}
+                      onBlur={(e) => {
+                        const newText = e.target.value;
+                        onSubtitleChunksChange(subtitleChunks.map(c => c.id === chunk.id ? { ...c, text: newText } : c));
+                        setEditingChunkId(null);
+                      }}
+                      onKeyDown={(e) => {
+                        if (e.key === 'Enter') {
+                          e.currentTarget.blur();
+                        }
+                      }}
+                      onMouseDown={e => e.stopPropagation()}
+                    />
+                  ) : (
+                    <span className="text-[10px] text-emerald-200 px-1 truncate pointer-events-none">
+                      {chunk.text}
+                    </span>
+                  )}
                 </div>
                 
                 <div 

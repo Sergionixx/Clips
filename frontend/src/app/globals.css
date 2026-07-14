@@ -260,3 +260,10 @@
   animation: typewriter-pop 0.1s ease-out forwards;
 }
 
+/* Antigravity Highlighter / "Gotero" */
+.antigravity-highlighter {
+  outline: 2px dashed #00ff00 !important;
+  background-color: rgba(0, 255, 0, 0.1) !important;
+  cursor: crosshair !important;
+  transition: all 0.1s ease;
+}
