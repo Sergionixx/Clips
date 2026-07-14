@@ -136,6 +136,7 @@ export default function TaskEditPage() {
   const [isPlaying, setIsPlaying] = useState(false);
   const [exportProgress, setExportProgress] = useState<number | null>(null);
   const [isExportDialogOpen, setIsExportDialogOpen] = useState(false);
+  const [burnSubtitles, setBurnSubtitles] = useState(true);
 
   // New features state
   const [selectedSegIndex, setSelectedSegIndex] = useState<number | null>(0);
@@ -204,7 +205,7 @@ export default function TaskEditPage() {
         continue;
       }
       const prevWord = currentChunk[currentChunk.length - 1];
-      const gap = (word.start - prevWord.end) / 1000;
+      const gap = (word.start - prevWord.end);
       if (currentChunk.length >= maxWords || gap > 0.4) {
         chunks.push(currentChunk);
         currentChunk = [word];
@@ -313,11 +314,43 @@ export default function TaskEditPage() {
       
       const fetchTranscript = async () => {
         try {
-          const res = await fetch(`${taskApiUrl}/${params.id}/clips/${selectedClip.id}/transcript`);
+          const res = await fetch(`${taskApiUrl}/${params.id}/clips/${selectedClip.id}/word-timings`);
           if (res.ok) {
             const data = await res.json();
-            if (data && data.words) {
-              setTranscriptWords(data.words);
+            if (data && data.word_timings) {
+              setTranscriptWords(data.word_timings);
+              
+              if (chunks.length === 0) {
+                const maxWords = 4;
+                const newChunks: SubtitleChunk[] = [];
+                let currentChunk: any[] = [];
+                let chunkIdx = 0;
+                
+                for (const word of data.word_timings) {
+                  if (currentChunk.length === 0) {
+                    currentChunk.push(word);
+                    continue;
+                  }
+                  const prevWord = currentChunk[currentChunk.length - 1];
+                  const gap = (word.start - prevWord.end);
+                  if (currentChunk.length >= maxWords || gap > 0.4) {
+                    const text = currentChunk.map(w => w.text).join(' ');
+                    const start = currentChunk[0].start;
+                    const end = currentChunk[currentChunk.length - 1].end;
+                    newChunks.push({ id: `chunk-${chunkIdx++}`, text, start, end });
+                    currentChunk = [word];
+                  } else {
+                    currentChunk.push(word);
+                  }
+                }
+                if (currentChunk.length > 0) {
+                  const text = currentChunk.map(w => w.text).join(' ');
+                  const start = currentChunk[0].start;
+                  const end = currentChunk[currentChunk.length - 1].end;
+                  newChunks.push({ id: `chunk-${chunkIdx++}`, text, start, end });
+                }
+                setSubtitleChunks(newChunks);
+              }
             }
           }
         } catch (e) {
@@ -326,7 +359,7 @@ export default function TaskEditPage() {
       };
       fetchTranscript();
     }
-  }, [selectedClipId, isSaving]);
+  }, [selectedClip, isSaving, params.id, taskApiUrl]);
 
   const handleExportSRT = () => {
     if (!selectedClip || subtitleChunks.length === 0) return;
@@ -386,6 +419,7 @@ export default function TaskEditPage() {
         formats: formats,
         face_tracking: faceTracking,
         caption_template: captionTemplate,
+        burn_subtitles: burnSubtitles,
       };
       
       const startRes = await fetch(`/api/tasks/${task.id}/clips/${selectedClip.id}/export`, {
@@ -833,6 +867,19 @@ export default function TaskEditPage() {
                   className="w-4 h-4 rounded border-gray-700 bg-transparent text-blue-600 focus:ring-blue-500"
                 />
               </label>
+
+              <label className="flex items-center justify-between bg-[#121214] p-3 rounded-lg border border-[#28282c] cursor-pointer hover:border-stone-700 transition mt-2">
+                <div className="space-y-0.5">
+                  <span className="text-xs font-semibold text-stone-200 block">🔤 Burn Subtitles into Video</span>
+                  <span className="text-[10px] text-stone-500">Hardcode the subtitles permanently onto the frames</span>
+                </div>
+                <input
+                  type="checkbox"
+                  checked={burnSubtitles}
+                  onChange={(e) => setBurnSubtitles(e.target.checked)}
+                  className="w-4 h-4 rounded border-gray-700 bg-transparent text-blue-600 focus:ring-blue-500"
+                />
+              </label>
             </div>
           </div>
 
@@ -941,13 +988,13 @@ export default function TaskEditPage() {
                         onClick={(e) => e.stopPropagation()}
                       >
                         {karaokeChunks.map((chunk, i) => {
-                          const chunkStart = chunk[0].start / 1000;
-                          const chunkEnd = chunk[chunk.length - 1].end / 1000;
+                          const chunkStart = chunk[0].start;
+                          const chunkEnd = chunk[chunk.length - 1].end;
                           if (currentTime >= chunkStart && currentTime <= chunkEnd + 0.1) {
                             return (
                               <div key={i} className="flex flex-wrap justify-center items-center gap-x-2 gap-y-1">
                                 {chunk.map((word: TranscriptWord, j: number) => {
-                                  const isActive = currentTime >= (word.start / 1000) && currentTime <= (word.end / 1000) + 0.1;
+                                  const isActive = currentTime >= (word.start) && currentTime <= (word.end) + 0.1;
                                   
                                   // Determine word animation class & colors based on captionTemplate
                                   let color = "#FFFFFF";

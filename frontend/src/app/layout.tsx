@@ -6,6 +6,7 @@ import { DataFastIdentity } from "@/components/datafast-identity";
 import { Toaster } from "@/components/ui/sonner";
 import { TooltipProvider } from "@/components/ui/tooltip";
 import { FeedbackButton } from "@/components/feedback-button";
+import { ElementHighlighter } from "@/components/ElementHighlighter";
 
 import { ThemeProvider } from "@/components/theme-provider";
 
@@ -98,7 +99,8 @@ export default function RootLayout({
             {children}
             <DataFastIdentity />
             <FeedbackButton />
-            <Toaster />
+            <ElementHighlighter />
+            <Toaster position="top-center" richColors />
           </TooltipProvider>
         </ThemeProvider>
       </body>

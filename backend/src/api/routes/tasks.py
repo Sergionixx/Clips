@@ -283,12 +283,13 @@ async def create_task(request: Request, db: AsyncSession = Depends(get_db)):
 
         # Enqueue job for worker
         queue_adapter = getattr(request.app.state, "queue_adapter", JobQueue)
-        job_id = await queue_adapter.enqueue_processing_job(
+        job_id = f"process_{task_id}"
+        await queue_adapter.enqueue_processing_job(
             "process_video_task",
             processing_mode,
             task_id,
-            raw_source["url"],
-            source_type,
+            raw_source.get("url"),
+            "youtube" if raw_source.get("url", "").startswith("http") else "upload",
             user_id,
             font_family,
             font_size,
@@ -298,6 +299,7 @@ async def create_task(request: Request, db: AsyncSession = Depends(get_db)):
             output_format,
             add_subtitles,
             cleanup_settings,
+            _job_id=job_id,
         )
 
         # Save source metadata for resume/retries in environments without sources.url column
@@ -1062,6 +1064,7 @@ async def export_clip(
         if not isinstance(formats, list) or not formats:
             formats = ["vertical"]
         face_tracking = bool(payload.get("face_tracking", False))
+        burn_subtitles = bool(payload.get("burn_subtitles", True))
         
         user_id = await _get_user_id_from_headers(request, db)
         task_service = TaskService(db)
@@ -1095,6 +1098,7 @@ async def export_clip(
                 font_family,
                 output_format=actual_format,
                 caption_template=caption_template,
+                add_subtitles=burn_subtitles,
                 _job_id=job_id
             )
             jobs.append({"format": fmt, "job_id": job_id})
