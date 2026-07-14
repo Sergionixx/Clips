@@ -34,17 +34,27 @@ async def export_video_task(
     custom_subtitles: list = None,
     video_segments: list = None,
     font_family: str = "TikTokSans-Regular",
+    output_format: str = "vertical",
+    caption_template: str = "default",
 ) -> Dict[str, Any]:
     from ..database import AsyncSessionLocal
     from ..services.task_service import TaskService
     from ..services.video_service import VideoService
-    from ..video_utils import create_optimized_clip, write_ass_file
+    from ..video_utils import (
+        create_optimized_clip,
+        write_ass_file,
+        build_assemblyai_ass_subtitles,
+        ffprobe_video_size,
+        round_to_even,
+        render_reframed_clip_ffmpeg,
+        ass_fonts_dir,
+    )
     
     set_trace_id(f"export-{clip_id}")
-    logger.info(f"Worker starting export for clip {clip_id}")
+    logger.info(f"Worker starting export for clip {clip_id} with format {output_format}")
 
     redis_client = ctx["redis"]
-    job_id = ctx.get("job_id", f"export_{clip_id}")
+    job_id = ctx.get("job_id", f"export_{clip_id}_{output_format}")
     
     async def update_status(status: str, progress: int = 0, error: str = None, url: str = None):
         payload = {
@@ -54,6 +64,7 @@ async def export_video_task(
             "output_url": url,
             "task_id": task_id,
             "clip_id": clip_id,
+            "format": output_format,
         }
         await redis_client.set(f"export_status:{job_id}", json.dumps(payload), ex=86400)
 
@@ -81,7 +92,7 @@ async def export_video_task(
                 raise FileNotFoundError(f"Source video not found: {source_video_path}")
                 
             output_dir = Path(clip["file_path"]).parent
-            output_filename = f"{clip['filename'].replace('.mp4', '')}_export.mp4"
+            output_filename = f"{clip['filename'].replace('.mp4', '')}_export_{output_format}.mp4"
             output_path = output_dir / output_filename
             
             clip_start_sec = timestamp_to_seconds(clip["start_time"])
@@ -98,6 +109,7 @@ async def export_video_task(
                 }]
                 
             concat_list_path = output_dir / f"concat_{job_id}.txt"
+            stitched_raw_path = output_dir / f"stitched_raw_{job_id}.mp4"
             
             with open(concat_list_path, "w", encoding="utf-8") as f:
                 for seg in video_segments:
@@ -107,75 +119,78 @@ async def export_video_task(
                     f.write(f"inpoint {seg_start:.3f}\n")
                     f.write(f"outpoint {seg_end:.3f}\n")
                     
-            await update_status("processing", 30)
+            await update_status("processing", 25)
+
+            # Stitch segments using copy codec (no re-encode, super fast)
+            stitch_cmd = [
+                "ffmpeg", "-y", "-f", "concat", "-safe", "0",
+                "-i", str(concat_list_path),
+                "-c", "copy",
+                str(stitched_raw_path)
+            ]
+            logger.info(f"Stitching segments: {' '.join(stitch_cmd)}")
+            subprocess.run(stitch_cmd, check=True, capture_output=True)
+            
+            await update_status("processing", 40)
             
             # 2. Generate ASS file for the stitched video
             ass_path = output_dir / f"subtitles_{job_id}.ass"
             
-            # Escape path for FFmpeg filter (needs forward slashes, and colon escaped on windows)
-            # Example: C:/path/to/subtitles.ass -> C\:/path/to/subtitles.ass
-            safe_ass_path = ass_path.absolute().as_posix().replace(":", "\\:")
-            
-            # Standard ASS Header
-            ass_content = [
-                "[Script Info]",
-                "ScriptType: v4.00+",
-                "PlayResX: 1080",
-                "PlayResY: 1920",
-                "",
-                "[V4+ Styles]",
-                "Format: Name, Fontname, Fontsize, PrimaryColour, OutlineColour, BackColour, Bold, BorderStyle, Outline, Shadow, Alignment, MarginL, MarginR, MarginV",
-                f"Style: Default,{font_family},{subtitle_size * 2},&H00FFFFFF,&H00000000,&H80000000,-1,3,8,0,5,0,0,0",
-                "",
-                "[Events]",
-                "Format: Layer, Start, End, Style, Name, MarginL, MarginR, MarginV, Effect, Text"
-            ]
-            
-            def format_ass_time(seconds: float) -> str:
-                h = int(seconds // 3600)
-                m = int((seconds % 3600) // 60)
-                s = seconds % 60
-                return f"{h}:{m:02d}:{s:05.2f}"
+            keep_ranges = []
+            for seg in video_segments:
+                seg_start = clip_start_sec + float(seg["startOffset"])
+                seg_end = clip_start_sec + float(seg["endOffset"])
+                keep_ranges.append((seg_start, seg_end))
                 
-            if custom_subtitles:
-                for chunk in custom_subtitles:
-                    start_s = float(chunk["start"])
-                    end_s = float(chunk["end"])
-                    text = chunk.get("text", "").strip()
-                    if not text: continue
-                    text = text.replace("\n", "\\N")
-                    x_pos = int(1080 * (subtitle_x / 100))
-                    y_pos = int(1920 * (subtitle_y / 100))
-                    ass_content.append(f"Dialogue: 0,{format_ass_time(start_s)},{format_ass_time(end_s)},Default,,0,0,0,,{{\\pos({x_pos},{y_pos})}}{text}")
-            
-            with open(ass_path, "w", encoding="utf-8") as f:
-                f.write("\n".join(ass_content))
+            # Compute target dimensions
+            if output_format == "original":
+                src_w, src_h = ffprobe_video_size(source_video_path)
+                target_width, target_height = round_to_even(src_w), round_to_even(src_h)
+            elif output_format == "square":
+                target_width, target_height = 1080, 1080
+            else:
+                target_width, target_height = 1080, 1920
+
+            build_assemblyai_ass_subtitles(
+                video_path=source_video_path,
+                clip_start=clip_start_sec,
+                clip_end=clip_start_sec, # Both ignored because keep_ranges is provided
+                video_width=target_width,
+                video_height=target_height,
+                output_ass_path=ass_path,
+                font_family=font_family,
+                font_size=subtitle_size,
+                caption_template=caption_template,
+                keep_ranges=keep_ranges,
+                subtitle_x=subtitle_x,
+                subtitle_y=subtitle_y,
+            )
                 
-            await update_status("processing", 50)
+            await update_status("processing", 60)
             
-            # 3. Concatenate and Burn subtitles in a single ffmpeg pass
-            ffmpeg_cmd = [
-                "ffmpeg", "-y", "-f", "concat", "-safe", "0", 
-                "-i", str(concat_list_path),
-                "-vf", f"ass='{safe_ass_path}'",
-                "-c:v", "libx264", "-preset", "fast", "-crf", "22",
-                "-c:a", "aac", "-b:a", "192k",
-                str(output_path)
-            ]
-            
-            logger.info(f"Running FFmpeg: {' '.join(ffmpeg_cmd)}")
-            subprocess.run(ffmpeg_cmd, check=True, capture_output=True)
+            # 3. Reframe and Burn subtitles in one pass
+            fonts_dir = ass_fonts_dir(font_family)
+            framed_ok, _, _ = render_reframed_clip_ffmpeg(
+                stitched_raw_path,
+                output_path,
+                output_format,
+                subtitle_ass_path=ass_path,
+                fonts_dir=fonts_dir,
+            )
+            if not framed_ok:
+                raise RuntimeError("ffmpeg reframe render failed")
             
             await update_status("processing", 95)
             
             # Cleanup temp files
             try:
                 concat_list_path.unlink(missing_ok=True)
+                stitched_raw_path.unlink(missing_ok=True)
                 ass_path.unlink(missing_ok=True)
             except Exception as e:
                 logger.warning(f"Failed to cleanup temp files: {e}")
             
-            url = f"/api/tasks/{task_id}/clips/{clip_id}/export/download"
+            url = f"/api/tasks/{task_id}/clips/{clip_id}/export/download?format={output_format}"
             await update_status("completed", 100, url=url)
             
             return {"status": "success", "output_path": str(output_path)}

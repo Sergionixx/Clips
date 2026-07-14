@@ -12,6 +12,8 @@ interface TimelineProps {
   onSubtitleChunksChange: (chunks: SubtitleChunk[]) => void;
   onSeek: (time: number) => void;
   onSplitAtPlayhead: () => void;
+  selectedSegIndex?: number | null;
+  onSelectedSegIndexChange?: (idx: number | null) => void;
 }
 
 const RULER_HEIGHT = 22;
@@ -34,8 +36,12 @@ export function Timeline({
   onSubtitleChunksChange,
   onSeek,
   onSplitAtPlayhead,
+  selectedSegIndex,
+  onSelectedSegIndexChange,
 }: TimelineProps) {
+  const wrapperRef = useRef<HTMLDivElement>(null);
   const containerRef = useRef<HTMLDivElement>(null);
+  const [zoomLevel, setZoomLevel] = useState(1);
   
   const [isDragging, setIsDragging] = useState(false);
   const [dragType, setDragType] = useState<
@@ -54,6 +60,10 @@ export function Timeline({
   const [dragInitialChunk, setDragInitialChunk] = useState<SubtitleChunk | null>(null);
   const [dragInitialSeg, setDragInitialSeg] = useState<VideoSegment | null>(null);
   const [dragInitialMouseTime, setDragInitialMouseTime] = useState<number>(0);
+  
+  const [draggedIndex, setDraggedIndex] = useState<number | null>(null);
+  const [dragOverIndex, setDragOverIndex] = useState<number | null>(null);
+  const [dropPosition, setDropPosition] = useState<"left" | "right" | null>(null);
 
   const timeToX = useCallback(
     (time: number, width: number) => {
@@ -201,7 +211,8 @@ export function Timeline({
     subtitleChunks, videoSegments, duration
   ]);
 
-  const width = containerRef.current?.clientWidth ?? 800;
+  const viewportWidth = wrapperRef.current?.clientWidth ?? 800;
+  const width = Math.max(viewportWidth * zoomLevel, viewportWidth);
   const playheadX = timeToX(currentTime, width);
 
   const rulerTicks: { time: number; x: number; major: boolean }[] = [];
@@ -248,14 +259,40 @@ export function Timeline({
     onVideoSegmentsChange(newSegs);
   };
 
+  const handleToggleMute = (index: number) => {
+    const newSegs = [...videoSegments];
+    newSegs[index] = { ...newSegs[index], isMuted: !newSegs[index].isMuted };
+    onVideoSegmentsChange(newSegs);
+  };
+
   return (
-    <div className="w-full select-none">
-      <div
-        ref={containerRef}
-        className="relative bg-[#1a1a1c] border border-[#28282c] rounded-lg overflow-hidden cursor-crosshair"
-        style={{ height: TOTAL_HEIGHT }}
-        onMouseDown={handleContainerMouseDown}
-      >
+    <div className="w-full select-none" ref={wrapperRef}>
+      {/* Zoom Controls */}
+      <div className="flex justify-end gap-2 mb-2">
+        <button
+          onClick={() => setZoomLevel(Math.max(1, zoomLevel - 1))}
+          className="px-2 py-1 bg-[#28282c] rounded text-xs hover:bg-[#323236] text-gray-300"
+          disabled={zoomLevel <= 1}
+        >
+          Zoom -
+        </button>
+        <span className="px-2 py-1 text-xs text-gray-400">{zoomLevel}x</span>
+        <button
+          onClick={() => setZoomLevel(Math.min(10, zoomLevel + 1))}
+          className="px-2 py-1 bg-[#28282c] rounded text-xs hover:bg-[#323236] text-gray-300"
+          disabled={zoomLevel >= 10}
+        >
+          Zoom +
+        </button>
+      </div>
+
+      <div className="overflow-x-auto pb-2 custom-scrollbar">
+        <div
+          ref={containerRef}
+          className="relative bg-[#1a1a1c] border border-[#28282c] rounded-lg overflow-hidden cursor-crosshair"
+          style={{ height: TOTAL_HEIGHT, width: width }}
+          onMouseDown={handleContainerMouseDown}
+        >
         {/* Ruler */}
         <div className="absolute top-0 left-0 right-0" style={{ height: RULER_HEIGHT }}>
           <div className="relative w-full h-full bg-[#121214] border-b border-[#28282c]">
@@ -279,62 +316,130 @@ export function Timeline({
         <div className="absolute left-0 right-0" style={{ top: RULER_HEIGHT + 4, height: VIDEO_TRACK_HEIGHT }}>
           <div className="absolute inset-0 mx-1 rounded bg-[#121214] border border-[#28282c]" />
           
-          {renderedSegments.map((seg, i) => (
-            <div
-              key={seg.id}
-              className="absolute rounded bg-blue-600/40 border border-blue-500/50 group hover:bg-blue-600/60 transition-colors z-10 flex"
-              style={{ left: seg.startX + 4, width: Math.max(10, seg.width - 2), top: 2, height: 40 }}
-            >
-              <div 
-                className="w-3 h-full cursor-col-resize bg-blue-400/50 hover:bg-blue-400 shrink-0 rounded-l"
-                onMouseDown={(e) => handleMouseDown(e, "segTrimStart", seg.id)}
-              />
-              
-              <div 
-                className="flex-1 overflow-hidden relative flex items-center justify-center cursor-grab active:cursor-grabbing"
-                draggable={true}
-                onDragStart={(e) => {
-                  e.dataTransfer.setData("text/plain", i.toString());
-                  e.dataTransfer.effectAllowed = "move";
-                }}
-                onDragOver={(e) => {
-                  e.preventDefault();
-                  e.dataTransfer.dropEffect = "move";
-                }}
-                onDrop={(e) => {
-                  e.preventDefault();
-                  const fromIndex = parseInt(e.dataTransfer.getData("text/plain"));
-                  if (isNaN(fromIndex) || fromIndex === i) return;
-                  const newSegs = [...videoSegments];
-                  const [moved] = newSegs.splice(fromIndex, 1);
-                  newSegs.splice(i, 0, moved);
-                  onVideoSegmentsChange(newSegs);
-                }}
+          {renderedSegments.map((seg, i) => {
+            const isDragged = draggedIndex === i;
+            const isHovered = dragOverIndex === i;
+            const isSelected = selectedSegIndex === i;
+            
+            let bgClass = "bg-blue-600/40 border-blue-500/50 group hover:bg-blue-600/60";
+            if (seg.isMuted) {
+              bgClass = "bg-gray-600/40 border-gray-500/50 group hover:bg-gray-500/60";
+            }
+            if (isDragged) {
+              bgClass = "bg-blue-600/10 border-blue-500/30 border-dashed opacity-40 scale-95";
+            } else if (isSelected && !seg.isMuted) {
+              bgClass = "bg-blue-600/60 border-white ring-2 ring-blue-500/50 shadow-[0_0_12px_rgba(59,130,246,0.5)] z-20";
+            } else if (isSelected && seg.isMuted) {
+              bgClass = "bg-gray-500/60 border-white ring-2 ring-gray-400/50 shadow-[0_0_12px_rgba(156,163,175,0.5)] z-20";
+            }
+
+            return (
+              <div
+                key={seg.id}
+                className={`absolute rounded transition-all z-10 flex border ${bgClass}`}
+                style={{ left: seg.startX + 4, width: Math.max(10, seg.width - 2), top: 2, height: 40 }}
               >
-                <span className="text-[10px] text-blue-200 font-medium truncate pointer-events-none">
-                  Video {i + 1}
-                </span>
+                {/* Visual Drop Indicators (Insertion Guides) */}
+                {isHovered && dropPosition === "left" && (
+                  <div className="absolute left-0 top-0 bottom-0 w-1 bg-sky-400 z-30 shadow-[0_0_8px_#38bdf8] pointer-events-none rounded-l animate-pulse" />
+                )}
+                {isHovered && dropPosition === "right" && (
+                  <div className="absolute right-0 top-0 bottom-0 w-1 bg-sky-400 z-30 shadow-[0_0_8px_#38bdf8] pointer-events-none rounded-r animate-pulse" />
+                )}
+
+                <div 
+                  className="w-3 h-full cursor-col-resize bg-blue-400/50 hover:bg-blue-400 shrink-0 rounded-l"
+                  onMouseDown={(e) => handleMouseDown(e, "segTrimStart", seg.id)}
+                />
                 
-                {/* Hover actions */}
-                <div className="absolute inset-0 bg-black/60 hidden group-hover:flex items-center justify-center gap-1">
-                  <button onClick={(e) => { e.stopPropagation(); handleMoveSegLeft(i); }} className="p-1 hover:bg-white/20 rounded disabled:opacity-30" disabled={i === 0}>
-                    <svg className="w-3 h-3 text-white" viewBox="0 0 24 24" fill="none" stroke="currentColor"><path d="M15 18l-6-6 6-6"/></svg>
-                  </button>
-                  <button onClick={(e) => { e.stopPropagation(); handleDeleteSeg(i); }} className="p-1 hover:bg-red-500/50 rounded" disabled={videoSegments.length <= 1}>
-                    <svg className="w-3 h-3 text-white" viewBox="0 0 24 24" fill="none" stroke="currentColor"><path d="M18 6L6 18M6 6l12 12"/></svg>
-                  </button>
-                  <button onClick={(e) => { e.stopPropagation(); handleMoveSegRight(i); }} className="p-1 hover:bg-white/20 rounded disabled:opacity-30" disabled={i === videoSegments.length - 1}>
-                    <svg className="w-3 h-3 text-white" viewBox="0 0 24 24" fill="none" stroke="currentColor"><path d="M9 18l6-6-6-6"/></svg>
-                  </button>
+                <div 
+                  className="flex-1 overflow-hidden relative flex items-center justify-center cursor-grab active:cursor-grabbing"
+                  draggable={true}
+                  onClick={(e) => {
+                    e.stopPropagation();
+                    onSelectedSegIndexChange?.(i);
+                  }}
+                  onDragStart={(e) => {
+                    e.dataTransfer.setData("text/plain", i.toString());
+                    e.dataTransfer.effectAllowed = "move";
+                    setDraggedIndex(i);
+                  }}
+                  onDragOver={(e) => {
+                    e.preventDefault();
+                    e.dataTransfer.dropEffect = "move";
+                    const rect = e.currentTarget.getBoundingClientRect();
+                    const x = e.clientX - rect.left;
+                    const position = x < rect.width / 2 ? "left" : "right";
+                    setDragOverIndex(i);
+                    setDropPosition(position);
+                  }}
+                  onDragLeave={() => {
+                    setDragOverIndex(null);
+                    setDropPosition(null);
+                  }}
+                  onDragEnd={() => {
+                    setDraggedIndex(null);
+                    setDragOverIndex(null);
+                    setDropPosition(null);
+                  }}
+                  onDrop={(e) => {
+                    e.preventDefault();
+                    const fromIndex = parseInt(e.dataTransfer.getData("text/plain"));
+                    if (isNaN(fromIndex)) return;
+                    
+                    let toIndex = i;
+                    if (dropPosition === "right") {
+                      toIndex = i + 1;
+                    }
+                    
+                    if (fromIndex < toIndex) {
+                      toIndex--;
+                    }
+                    
+                    if (fromIndex !== toIndex) {
+                      const newSegs = [...videoSegments];
+                      const [moved] = newSegs.splice(fromIndex, 1);
+                      newSegs.splice(toIndex, 0, moved);
+                      onVideoSegmentsChange(newSegs);
+                    }
+                    
+                    setDraggedIndex(null);
+                    setDragOverIndex(null);
+                    setDropPosition(null);
+                  }}
+                >
+                  <span className={`text-[10px] font-medium truncate pointer-events-none ${seg.isMuted ? 'text-gray-300' : 'text-blue-200'}`}>
+                    Video {i + 1} {seg.isMuted ? '(Muted)' : ''}
+                  </span>
+                  
+                  {/* Hover actions */}
+                  <div className="absolute inset-0 bg-black/60 hidden group-hover:flex items-center justify-center gap-1">
+                    <button onClick={(e) => { e.stopPropagation(); handleToggleMute(i); }} className="p-1 hover:bg-white/20 rounded" title={seg.isMuted ? "Unmute" : "Mute"}>
+                      {seg.isMuted ? (
+                        <svg className="w-3 h-3 text-white" viewBox="0 0 24 24" fill="none" stroke="currentColor"><path d="M11 5L6 9H2v6h4l5 4V5z"/><line x1="23" y1="9" x2="17" y2="15"/><line x1="17" y1="9" x2="23" y2="15"/></svg>
+                      ) : (
+                        <svg className="w-3 h-3 text-white" viewBox="0 0 24 24" fill="none" stroke="currentColor"><path d="M11 5L6 9H2v6h4l5 4V5z"/><path d="M19.07 4.93a10 10 0 0 1 0 14.14M15.54 8.46a5 5 0 0 1 0 7.07"/></svg>
+                      )}
+                    </button>
+                    <button onClick={(e) => { e.stopPropagation(); handleMoveSegLeft(i); }} className="p-1 hover:bg-white/20 rounded disabled:opacity-30" disabled={i === 0}>
+                      <svg className="w-3 h-3 text-white" viewBox="0 0 24 24" fill="none" stroke="currentColor"><path d="M15 18l-6-6 6-6"/></svg>
+                    </button>
+                    <button onClick={(e) => { e.stopPropagation(); handleDeleteSeg(i); }} className="p-1 hover:bg-red-500/50 rounded" disabled={videoSegments.length <= 1}>
+                      <svg className="w-3 h-3 text-white" viewBox="0 0 24 24" fill="none" stroke="currentColor"><path d="M18 6L6 18M6 6l12 12"/></svg>
+                    </button>
+                    <button onClick={(e) => { e.stopPropagation(); handleMoveSegRight(i); }} className="p-1 hover:bg-white/20 rounded disabled:opacity-30" disabled={i === videoSegments.length - 1}>
+                      <svg className="w-3 h-3 text-white" viewBox="0 0 24 24" fill="none" stroke="currentColor"><path d="M9 18l6-6-6-6"/></svg>
+                    </button>
+                  </div>
                 </div>
+                
+                <div 
+                  className="w-3 h-full cursor-col-resize bg-blue-400/50 hover:bg-blue-400 shrink-0 rounded-r"
+                  onMouseDown={(e) => handleMouseDown(e, "segTrimEnd", seg.id)}
+                />
               </div>
-              
-              <div 
-                className="w-3 h-full cursor-col-resize bg-blue-400/50 hover:bg-blue-400 shrink-0 rounded-r"
-                onMouseDown={(e) => handleMouseDown(e, "segTrimEnd", seg.id)}
-              />
-            </div>
-          ))}
+            );
+          })}
         </div>
 
         {/* Subtitle track */}
@@ -380,6 +485,7 @@ export function Timeline({
             onMouseDown={(e) => handleMouseDown(e, "playhead")}
           />
           <div className="absolute top-3 bottom-0 w-px bg-red-500 -translate-x-1/2 shadow-[0_0_4px_rgba(239,68,68,0.5)]" />
+        </div>
         </div>
       </div>
     </div>

@@ -1,6 +1,42 @@
+@import url('https://fonts.googleapis.com/css2?family=Anton&family=Archivo+Black&family=Bangers&family=Bebas+Neue&family=Montserrat:wght@700;800;900&family=Oswald:wght@700&display=swap');
 @import "tailwindcss";
 @import "tw-animate-css";
 @import "tw-shimmer";
+
+
+@font-face {
+  font-family: 'THEBOLDFONT';
+  src: url('/fonts/THEBOLDFONT.ttf') format('truetype');
+  font-weight: bold;
+}
+
+@font-face {
+  font-family: 'TikTokSans-Regular';
+  src: url('/fonts/TikTokSans-Regular.ttf') format('truetype');
+}
+
+@font-face {
+  font-family: 'Anton-Regular';
+  src: local('Anton'), local('Anton-Regular');
+}
+
+@font-face {
+  font-family: 'Bangers-Regular';
+  src: local('Bangers'), local('Bangers-Regular');
+}
+
+@font-face {
+  font-family: 'Montserrat-Bold';
+  src: local('Montserrat Bold'), local('Montserrat'), local('Montserrat-Bold');
+  font-weight: bold;
+}
+
+@font-face {
+  font-family: 'BebasNeue-Regular';
+  src: local('Bebas Neue'), local('BebasNeue-Regular');
+}
+
+
 
 
 @custom-variant dark (&:is(.dark *));
@@ -81,37 +117,37 @@
 }
 
 .dark {
-  --background: oklch(0.147 0.004 49.25);
-  --foreground: oklch(0.985 0.001 106.423);
-  --card: oklch(0.216 0.006 56.043);
-  --card-foreground: oklch(0.985 0.001 106.423);
-  --popover: oklch(0.216 0.006 56.043);
-  --popover-foreground: oklch(0.985 0.001 106.423);
-  --primary: oklch(0.923 0.003 48.717);
-  --primary-foreground: oklch(0.216 0.006 56.043);
-  --secondary: oklch(0.268 0.007 34.298);
-  --secondary-foreground: oklch(0.985 0.001 106.423);
-  --muted: oklch(0.268 0.007 34.298);
-  --muted-foreground: oklch(0.709 0.01 56.259);
-  --accent: oklch(0.268 0.007 34.298);
-  --accent-foreground: oklch(0.985 0.001 106.423);
+  --background: #121214;
+  --foreground: #f4f4f5;
+  --card: #1a1a1c;
+  --card-foreground: #f4f4f5;
+  --popover: #1a1a1c;
+  --popover-foreground: #f4f4f5;
+  --primary: #f4f4f5;
+  --primary-foreground: #121214;
+  --secondary: #28282c;
+  --secondary-foreground: #f4f4f5;
+  --muted: #28282c;
+  --muted-foreground: #a1a1aa;
+  --accent: #28282c;
+  --accent-foreground: #f4f4f5;
   --destructive: oklch(0.704 0.191 22.216);
-  --border: oklch(1 0 0 / 10%);
-  --input: oklch(1 0 0 / 15%);
-  --ring: oklch(0.553 0.013 58.071);
+  --border: #28282c;
+  --input: #28282c;
+  --ring: #a1a1aa;
   --chart-1: oklch(0.488 0.243 264.376);
   --chart-2: oklch(0.696 0.17 162.48);
   --chart-3: oklch(0.769 0.188 70.08);
   --chart-4: oklch(0.627 0.265 303.9);
   --chart-5: oklch(0.645 0.246 16.439);
-  --sidebar: oklch(0.216 0.006 56.043);
-  --sidebar-foreground: oklch(0.985 0.001 106.423);
-  --sidebar-primary: oklch(0.488 0.243 264.376);
-  --sidebar-primary-foreground: oklch(0.985 0.001 106.423);
-  --sidebar-accent: oklch(0.268 0.007 34.298);
-  --sidebar-accent-foreground: oklch(0.985 0.001 106.423);
-  --sidebar-border: oklch(1 0 0 / 10%);
-  --sidebar-ring: oklch(0.553 0.013 58.071);
+  --sidebar: #121214;
+  --sidebar-foreground: #f4f4f5;
+  --sidebar-primary: #f4f4f5;
+  --sidebar-primary-foreground: #121214;
+  --sidebar-accent: #1a1a1c;
+  --sidebar-accent-foreground: #f4f4f5;
+  --sidebar-border: #28282c;
+  --sidebar-ring: #a1a1aa;
 }
 
 @layer base {
@@ -171,3 +207,56 @@
   0%, 100% { box-shadow: 0 -4px 30px oklch(0.216 0.006 56.043 / 0.12); }
   50% { box-shadow: 0 -4px 30px oklch(0.216 0.006 56.043 / 0.22); }
 }
+
+/* 1. Pop Dinámico (Spring / Overshoot) */
+@keyframes pop-spring {
+  0% { transform: scale(0.6); opacity: 0; }
+  50% { transform: scale(1.3); opacity: 1; }
+  75% { transform: scale(0.95); }
+  100% { transform: scale(1); }
+}
+.animate-pop-spring {
+  animation: pop-spring 0.18s cubic-bezier(0.175, 0.885, 0.32, 1.275) forwards;
+}
+
+/* 2. Rebote Elástico (Bouncy Word) */
+@keyframes bouncy-word {
+  0% { transform: translateY(35px); opacity: 0; }
+  45% { transform: translateY(-12px); opacity: 1; }
+  75% { transform: translateY(6px); }
+  100% { transform: translateY(0); }
+}
+.animate-bouncy {
+  animation: bouncy-word 0.35s cubic-bezier(0.25, 0.46, 0.45, 0.94) forwards;
+}
+
+/* 3. Temblor / Shake (Violent Wiggle) */
+@keyframes shake-wiggle {
+  0%, 100% { transform: translate(0, 0) rotate(0deg); }
+  20% { transform: translate(-4px, 3px) rotate(-4deg); }
+  40% { transform: translate(4px, -2px) rotate(4deg); }
+  60% { transform: translate(-3px, -3px) rotate(-2deg); }
+  80% { transform: translate(3px, 2px) rotate(3deg); }
+}
+.animate-shake {
+  animation: shake-wiggle 0.12s infinite linear;
+}
+
+/* 4. Slide & Fade (Revelación Suave) */
+@keyframes slide-fade {
+  0% { transform: translateY(18px); opacity: 0; }
+  100% { transform: translateY(0); opacity: 1; }
+}
+.animate-slide-fade {
+  animation: slide-fade 0.22s ease-out forwards;
+}
+
+/* 5. Máquina de Escribir (Typewriter highlight effect) */
+@keyframes typewriter-pop {
+  0% { transform: scale(0.95); opacity: 0.6; }
+  100% { transform: scale(1); opacity: 1; }
+}
+.animate-typewriter {
+  animation: typewriter-pop 0.1s ease-out forwards;
+}
+

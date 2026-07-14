@@ -51,6 +51,27 @@ class JsonLogFormatter(logging.Formatter):
 
 
 def configure_logging() -> None:
+    sentry_dsn = os.getenv("SENTRY_DSN")
+    if sentry_dsn:
+        try:
+            import sentry_sdk
+            from sentry_sdk.integrations.logging import LoggingIntegration
+            sentry_logging = LoggingIntegration(
+                level=logging.INFO,
+                event_level=logging.ERROR
+            )
+            sentry_sdk.init(
+                dsn=sentry_dsn,
+                integrations=[sentry_logging],
+                traces_sample_rate=1.0,
+                profiles_sample_rate=1.0,
+            )
+            print("Sentry initialized successfully")
+        except ImportError:
+            print("sentry-sdk not installed, skipping sentry initialization")
+        except Exception as e:
+            print(f"Error initializing Sentry: {e}")
+
     logs_dir = Path("logs")
     logs_dir.mkdir(parents=True, exist_ok=True)
 

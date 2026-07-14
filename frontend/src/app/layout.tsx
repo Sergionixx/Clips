@@ -91,8 +91,7 @@ export default function RootLayout({
       <body className={`${geistSans.variable} ${geistMono.variable} ${syne.variable} antialiased min-h-screen bg-background font-sans`}>
         <ThemeProvider
           attribute="class"
-          defaultTheme="system"
-          enableSystem
+          defaultTheme="dark"
           disableTransitionOnChange
         >
           <TooltipProvider>

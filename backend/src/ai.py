@@ -12,7 +12,7 @@ from pydantic_ai import Agent
 from pydantic_ai.models import Model
 from pydantic_ai.models.ollama import OllamaModel
 from pydantic_ai.providers.ollama import OllamaProvider
-from pydantic import AliasChoices, BaseModel, Field, field_validator
+from pydantic import AliasChoices, BaseModel, Field, field_validator, model_validator
 
 from .config import Config, get_config
 from .runtime_settings import apply_settings_to_process_env
@@ -76,6 +76,13 @@ class ViralityAnalysis(BaseModel):
         description="Explanation of the virality score",
     )
 
+    @model_validator(mode="before")
+    @classmethod
+    def _clean_keys(cls, data: Any) -> Any:
+        if isinstance(data, dict):
+            return {(k.strip() if isinstance(k, str) else k): v for k, v in data.items()}
+        return data
+
 
 def _default_virality_analysis() -> ViralityAnalysis:
     return ViralityAnalysis()
@@ -117,6 +124,13 @@ class TranscriptSegment(BaseModel):
         ),
     )
 
+    @model_validator(mode="before")
+    @classmethod
+    def _clean_keys(cls, data: Any) -> Any:
+        if isinstance(data, dict):
+            return {(k.strip() if isinstance(k, str) else k): v for k, v in data.items()}
+        return data
+
     @field_validator("relevance_score", mode="before")
     @classmethod
     def _coerce_percent_relevance_score(cls, value: Any) -> Any:
@@ -156,6 +170,13 @@ class BRollOpportunity(BaseModel):
         description="What's being discussed at this point",
     )
 
+    @model_validator(mode="before")
+    @classmethod
+    def _clean_keys(cls, data: Any) -> Any:
+        if isinstance(data, dict):
+            return {(k.strip() if isinstance(k, str) else k): v for k, v in data.items()}
+        return data
+
     @field_validator("search_term", "context", mode="before")
     @classmethod
     def _coerce_textish_value(cls, value: Any) -> str:
@@ -175,6 +196,13 @@ class TranscriptAnalysis(BaseModel):
     broll_opportunities: Optional[List[BRollOpportunity]] = Field(
         default=None, description="Opportunities to insert B-roll footage"
     )
+
+    @model_validator(mode="before")
+    @classmethod
+    def _clean_keys(cls, data: Any) -> Any:
+        if isinstance(data, dict):
+            return {(k.strip() if isinstance(k, str) else k): v for k, v in data.items()}
+        return data
 
 
 # Enhanced system prompt with virality scoring and B-roll detection
@@ -419,7 +447,7 @@ def get_transcript_agent() -> Agent[None, TranscriptAnalysis]:
 
 
 def build_transcript_analysis_prompt(
-    transcript: str, include_broll: bool = False, clip_signals: str | None = None
+    transcript: str, target_clips_range: str = "Choose 2-5 segments total", include_broll: bool = False, clip_signals: str | None = None
 ) -> str:
     """Build the grounded task prompt for transcript analysis."""
     broll_instruction = ""
@@ -449,7 +477,8 @@ Follow this workflow:
 4. For each chosen segment, use the earliest timestamp in the selected range as start_time and the latest timestamp in the selected range as end_time.{broll_instruction}
 
 Selection target:
-- Choose 2-5 segments total.
+- {target_clips_range}.
+- CRITICAL: Even if the video is boring, low quality, or not highly viral, you MUST extract the requested number of segments by finding the *relatively* best parts. Do not refuse to extract clips.
 - Most selected clips should be 25-50 seconds.
 - Only choose a 15-24 second clip when it already contains a full setup and payoff.
 - If a strong moment is shorter than 25 seconds, first try expanding to nearby contiguous transcript lines that add useful context.
@@ -669,34 +698,127 @@ async def get_most_relevant_parts_by_transcript(
 
     try:
         import asyncio
+        transcript_spans = _parse_transcript_spans(transcript)
+        video_duration = transcript_spans[-1]['end'] if transcript_spans else 0
+        logger.info(f"Detected video duration: {video_duration}s")
+
         agent = get_transcript_agent()
 
-        for attempt in range(20):
-            try:
-                result = await agent.run(
-                    build_transcript_analysis_prompt(
-                        transcript=transcript,
-                        include_broll=include_broll,
-                        clip_signals=clip_signals,
+        async def _analyze_chunk(chunk_transcript: str, chunk_target_clips: str) -> TranscriptAnalysis:
+            for attempt in range(20):
+                try:
+                    result = await agent.run(
+                        build_transcript_analysis_prompt(
+                            transcript=chunk_transcript,
+                            target_clips_range=chunk_target_clips,
+                            include_broll=include_broll,
+                            clip_signals=clip_signals,
+                        )
                     )
-                )
-                break
-            except Exception as e:
-                if "429" in str(e) or "RESOURCE_EXHAUSTED" in str(e) or "quota" in str(e).lower():
-                    if attempt < 19:
-                        logger.warning(f"AI API Rate limit hit. Waiting 65 seconds before retry (Attempt {attempt+1}/20)...")
-                        await asyncio.sleep(65)
-                        continue
-                raise
+                    return result.output
+                except Exception as e:
+                    if "429" in str(e) or "RESOURCE_EXHAUSTED" in str(e) or "quota" in str(e).lower():
+                        if attempt < 19:
+                            logger.warning(f"AI API Rate limit hit. Waiting 65 seconds before retry (Attempt {attempt+1}/20)...")
+                            await asyncio.sleep(65)
+                            continue
+                    raise
+            raise RuntimeError("Failed to analyze chunk after 20 retries")
 
-        analysis = result.output
+        # MAP-REDUCE LOGIC:
+        # If the video is longer than 10 minutes (600s), split into 5-minute (300s) chunks with 1-minute (60s) overlap.
+        # This prevents the LLM from getting "lost in the middle".
+        chunk_duration_s = 300
+        overlap_s = 60
+        
+        if video_duration > 600:
+            logger.info("Video is long (>10m). Engaging Map-Reduce chunked analysis.")
+            chunks = []
+            current_start = 0
+            while current_start < video_duration:
+                current_end = current_start + chunk_duration_s
+                
+                # Extract text for this time window
+                chunk_spans = [
+                    span for span in transcript_spans
+                    if span["start"] >= current_start and span["start"] < current_end
+                ]
+                
+                if chunk_spans:
+                    chunk_text = []
+                    for span in chunk_spans:
+                        s_time = _format_transcript_timestamp(span["start"])
+                        e_time = _format_transcript_timestamp(span["end"])
+                        chunk_text.append(f"[{s_time} - {e_time}] {span['text']}")
+                    
+                    chunks.append("\n".join(chunk_text))
+                
+                current_start += (chunk_duration_s - overlap_s)
+            
+            logger.info(f"Split transcript into {len(chunks)} chunks.")
+            
+            all_segments = []
+            chunk_summary_parts = []
+            chunk_topics = set()
+            
+            # MAP Phase: process each chunk in parallel
+            tasks = []
+            for i, chunk in enumerate(chunks):
+                logger.info(f"Queueing Map task for Chunk {i+1}/{len(chunks)}")
+                tasks.append(_analyze_chunk(chunk, "Choose 1-2 segments total"))
+                
+            chunk_results = await asyncio.gather(*tasks, return_exceptions=True)
+            
+            for res in chunk_results:
+                if isinstance(res, Exception):
+                    logger.error(f"Chunk analysis failed: {res}")
+                    continue
+                all_segments.extend(res.most_relevant_segments)
+                chunk_summary_parts.append(res.summary)
+                chunk_topics.update(res.key_topics)
+            
+            logger.info(f"Map phase completed. Found {len(all_segments)} raw candidate segments.")
+            
+            # If we found too many segments, do a REDUCE phase
+            if len(all_segments) > 6:
+                logger.info("Engaging Reduce phase to select the absolute top 5 segments.")
+                # We format the candidate segments back into a pseudo-transcript for the final pass
+                reduce_text = []
+                for seg in all_segments:
+                    reduce_text.append(f"[{seg.start_time} - {seg.end_time}] {seg.text}")
+                
+                reduce_transcript = "\n".join(reduce_text)
+                final_analysis = await _analyze_chunk(reduce_transcript, "Choose the top 2-5 most viral segments from these highlights")
+                
+                # Merge the holistic summary/topics from the Map phase
+                final_analysis.summary = " ".join(chunk_summary_parts)[:500] + "..."
+                final_analysis.key_topics = list(chunk_topics)[:10]
+                analysis = final_analysis
+            else:
+                # If 6 or fewer, just use them directly
+                analysis = TranscriptAnalysis(
+                    most_relevant_segments=all_segments,
+                    summary=" ".join(chunk_summary_parts)[:500] + "...",
+                    key_topics=list(chunk_topics)[:10]
+                )
+
+        else:
+            # Standard single-pass logic for shorter videos
+            if video_duration < 45:
+                target_clips = "Choose exactly 1 segment total (do NOT output more than 1 segment)"
+            elif video_duration < 90:
+                target_clips = "Choose 1-2 segments total"
+            else:
+                target_clips = "Choose 3-8 segments total"
+
+            analysis = await _analyze_chunk(transcript, target_clips)
+
         logger.info(
             f"AI analysis found {len(analysis.most_relevant_segments)} segments"
         )
 
         # Validation with virality data handling
         validated_segments = []
-        transcript_spans = _parse_transcript_spans(transcript)
         for segment in analysis.most_relevant_segments:
             # Validate text content
             if not segment.text.strip() or len(segment.text.split()) < 3:
@@ -791,6 +913,30 @@ async def get_most_relevant_parts_by_transcript(
             ),
             reverse=True,
         )
+
+        # Deduplicate segments that overlap significantly (e.g. > 70% overlap)
+        unique_segments = []
+        for seg in validated_segments:
+            start_s = _parse_transcript_timestamp_seconds(seg.start_time)
+            end_s = _parse_transcript_timestamp_seconds(seg.end_time)
+
+            overlap_found = False
+            for existing in unique_segments:
+                ex_start = _parse_transcript_timestamp_seconds(existing.start_time)
+                ex_end = _parse_transcript_timestamp_seconds(existing.end_time)
+
+                # Calculate overlap ratio relative to the shorter of the two
+                intersect = max(0, min(end_s, ex_end) - max(start_s, ex_start))
+                min_dur = min(end_s - start_s, ex_end - ex_start)
+                if min_dur > 0 and (intersect / min_dur) > 0.7:
+                    overlap_found = True
+                    logger.info(f"Removing duplicate/overlapping segment: {seg.start_time}-{seg.end_time} overlaps with {existing.start_time}-{existing.end_time}")
+                    break
+
+            if not overlap_found:
+                unique_segments.append(seg)
+
+        validated_segments = unique_segments
 
         final_analysis = TranscriptAnalysis(
             most_relevant_segments=validated_segments,

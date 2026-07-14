@@ -36,7 +36,7 @@ from .font_registry import FONTS_DIR, find_font_path, get_font_family_name
 
 logger = logging.getLogger(__name__)
 TRANSCRIPT_CACHE_SCHEMA_VERSION = 2
-VALID_OUTPUT_FORMATS = {"vertical", "vertical_pan", "vertical_split", "original"}
+VALID_OUTPUT_FORMATS = {"vertical", "vertical_pan", "vertical_split", "original", "square"}
 # Family name of the bundled colour-emoji font (fonts/NotoColorEmoji.ttf). We
 # force it explicitly per-emoji via an ASS \fn override so libass renders colour
 # emojis reliably instead of depending on automatic Unicode font fallback.
@@ -223,7 +223,13 @@ def get_video_transcript(video_path: Path, speech_model: str = "universal") -> s
         
         logger.info(f"Loading WhisperModel '{model_size}' on {device} ({compute_type}) for language '{language}'")
         model = WhisperModel(model_size, device=device, compute_type=compute_type)
-        segments, info = model.transcribe(str(transcription_media_path), word_timestamps=True, language=language)
+        segments, info = model.transcribe(
+            str(transcription_media_path),
+            word_timestamps=True,
+            language=language,
+            vad_filter=True,
+            vad_parameters=dict(min_silence_duration_ms=500)
+        )
         
         class FakeTranscript:
             pass
@@ -260,7 +266,13 @@ def get_video_transcript(video_path: Path, speech_model: str = "universal") -> s
         except Exception as iter_e:
             logger.warning(f"Faster-Whisper iteration failed with word_timestamps=True ({iter_e}). Retrying with word_timestamps=False.")
             # Re-run transcription without word timestamps to avoid alignment crashes
-            segments, info = model.transcribe(str(transcription_media_path), word_timestamps=False, language=language)
+            segments, info = model.transcribe(
+                str(transcription_media_path),
+                word_timestamps=False,
+                language=language,
+                vad_filter=True,
+                vad_parameters=dict(min_silence_duration_ms=500)
+            )
             transcript.words = []
             transcript.utterances = []
             full_text = []
@@ -1461,6 +1473,8 @@ def build_assemblyai_ass_subtitles(
     include_captions: bool = True,
     subtitle_position: str = "bottom",
     highlight_words: Optional[List[str]] = None,
+    subtitle_x: Optional[int] = None,
+    subtitle_y: Optional[int] = None,
 ) -> bool:
     """Generate animated word-synced ASS subtitles from cached AssemblyAI words.
 
@@ -1523,7 +1537,16 @@ def build_assemblyai_ass_subtitles(
     if subtitle_position and subtitle_position in _position_to_y:
         pos_y = _position_to_y[subtitle_position]
     est_text_height = int(font_px * 1.5)
-    y_pos = get_safe_vertical_position(video_height, est_text_height, pos_y)
+    
+    if subtitle_y is not None:
+        y_pos = int(video_height * (subtitle_y / 100))
+    else:
+        y_pos = get_safe_vertical_position(video_height, est_text_height, pos_y)
+        
+    if subtitle_x is not None:
+        x_pos = int(video_width * (subtitle_x / 100))
+    else:
+        x_pos = video_width // 2
     font_name = ass_font_name(effective_font_family)
     border_style = 3 if template.get("background") and template.get("background_color") else 1
 
@@ -1576,7 +1599,7 @@ Style: Default,{font_name},{font_px},{primary},&H000000FF,{outline},{back_color}
 Format: Layer, Start, End, Style, Name, MarginL, MarginR, MarginV, Effect, Text
 """
 
-    line_prefix = f"{{\\pos({video_width // 2},{y_pos})" + ("\\blur4" if glow else "") + "}"
+    line_prefix = f"{{\\pos({x_pos},{y_pos})" + ("\\blur4" if glow else "") + "}"
 
     # Every word span re-declares the caption font, so an emoji's \fn override
     # can never leak into the following word.
@@ -1643,7 +1666,7 @@ Format: Layer, Start, End, Style, Name, MarginL, MarginR, MarginV, Effect, Text
         chunk_start_time = float(chunk[0]["start"])
         chunk_end_time = float(chunk[-1]["end"])
 
-        if animation == "karaoke":
+        if animation in ("karaoke", "typewriter"):
             for local_i, word in enumerate(chunk):
                 start = float(word["start"])
                 end = (
@@ -1659,11 +1682,16 @@ Format: Layer, Start, End, Style, Name, MarginL, MarginR, MarginV, Effect, Text
                     disp = render_text(gj, other)
                     parts.append(active_span(disp) if local_j == local_i else idle_span(gj, disp))
                 line = " ".join(parts)
-                # Entrance only on the first word's event so it plays once, not
-                # once per word.
-                entrance = f"{{{line_entrance}}}" if (line_entrance and local_i == 0) else ""
+                
+                local_prefix = line_prefix
+                entrance = ""
+                if animation == "typewriter" and local_i == 0:
+                    entrance = "{\\fad(60,0)}"
+                elif line_entrance and local_i == 0:
+                    entrance = f"{{{line_entrance}}}"
+                    
                 events.append(
-                    f"Dialogue: 0,{ass_timestamp(start)},{ass_timestamp(end)},Default,,0,0,0,,{line_prefix}{entrance}{line}"
+                    f"Dialogue: 0,{ass_timestamp(start)},{ass_timestamp(end)},Default,,0,0,0,,{local_prefix}{entrance}{line}"
                 )
         else:
             start = chunk_start_time
@@ -1679,6 +1707,7 @@ Format: Layer, Start, End, Style, Name, MarginL, MarginR, MarginV, Effect, Text
             chunk_text = " ".join(spans)
 
             effect = ""
+            local_prefix = line_prefix
             if animation == "fade":
                 effect = "{\\fad(120,120)}"
             elif animation == "pop":
@@ -1688,11 +1717,20 @@ Format: Layer, Start, End, Style, Name, MarginL, MarginR, MarginV, Effect, Text
                 )
             elif animation == "bounce":
                 effect = (
-                    "{\\fscx70\\fscy70\\t(0,120,\\fscx112\\fscy112)"
-                    "\\t(120,240,\\fscx100\\fscy100)}"
+                    "{\\fscx60\\fscy60\\t(0,120,\\fscx115\\fscy115)"
+                    "\\t(120,240,\\fscx95\\fscy95)\\t(240,350,\\fscx100\\fscy100)}"
                 )
+            elif animation == "shake":
+                effect = (
+                    "{\\t(0,60,\\frz5\\fscx108\\fscy108)\\t(60,120,\\frz-5\\fscx95\\fscy95)"
+                    "\\t(120,180,\\frz3\\fscx102\\fscy102)\\t(180,240,\\frz-3\\fscx98\\fscy98)}"
+                )
+            elif animation == "slide_fade":
+                effect = f"{{\\fad(150,0)\\move({x_pos},{y_pos+20},{x_pos},{y_pos},0,200)}}"
+                local_prefix = ""
+            
             events.append(
-                f"Dialogue: 0,{ass_timestamp(start)},{ass_timestamp(end)},Default,,0,0,0,,{line_prefix}{effect}{chunk_text}"
+                f"Dialogue: 0,{ass_timestamp(start)},{ass_timestamp(end)},Default,,0,0,0,,{local_prefix}{effect}{chunk_text}"
             )
 
     all_events = hook_events + events
@@ -2600,6 +2638,22 @@ def render_reframed_clip_ffmpeg(
             str(output_path),
         ]
         return run_ffmpeg_command(command).returncode == 0, out_w, out_h
+
+    if output_format == "square":
+        out_w = out_h = min(width, height)
+        crop_filter = f"crop={out_w}:{out_h}:(in_w-out_w)/2:(in_h-out_h)/2"
+        video_filter = f"{crop_filter},scale=1080:1080:flags=lanczos,setsar=1"
+        if subs:
+            video_filter = f"{video_filter},{subs}"
+        command = [
+            "ffmpeg", "-y", "-i", str(input_path),
+            "-vf", video_filter,
+            *build_final_video_encode_args(),
+            *audio_args,
+            "-movflags", "+faststart",
+            str(output_path),
+        ]
+        return run_ffmpeg_command(command).returncode == 0, 1080, 1080
 
     plan = (
         detect_speaker_reframe_plan(input_path, output_format)

@@ -58,6 +58,7 @@ import Link from "next/link";
 import DynamicVideoPlayer from "@/components/dynamic-video-player";
 import { TranscriptPreview } from "@/components/transcript-preview";
 import { EditCaptionsDialog } from "@/components/edit-captions-dialog";
+import { ThemeToggle } from "@/components/theme-toggle";
 
 interface Clip {
   id: string;
@@ -679,7 +680,7 @@ export default function TaskPage() {
 
   if (isLoading) {
     return (
-      <div className="min-h-screen bg-white p-4">
+      <div className="min-h-screen bg-background p-4">
         <div className="max-w-6xl mx-auto">
           <div className="mb-6">
             <Skeleton className="h-8 w-48 mb-2" />
@@ -703,7 +704,7 @@ export default function TaskPage() {
 
   if (error) {
     return (
-      <div className="min-h-screen bg-white p-4">
+      <div className="min-h-screen bg-background p-4">
         <div className="max-w-6xl mx-auto">
           <Alert>
             <AlertDescription>{error}</AlertDescription>
@@ -720,17 +721,18 @@ export default function TaskPage() {
   }
 
   return (
-    <div className="min-h-screen bg-white">
+    <div className="min-h-screen bg-background">
       {/* Header */}
-      <div className="border-b bg-white">
+      <div className="border-b bg-background">
         <div className="max-w-6xl mx-auto px-4 py-6">
-          <div className="flex items-center gap-4 mb-4">
+          <div className="flex items-center justify-between gap-4 mb-4">
             <Link href="/">
               <Button variant="ghost" size="sm">
                 <ArrowLeft className="w-4 h-4" />
                 Back
               </Button>
             </Link>
+            <ThemeToggle />
           </div>
 
           {task && (
@@ -760,7 +762,7 @@ export default function TaskPage() {
                   </div>
                 ) : (
                   <>
-                    <h1 className={`text-2xl font-bold text-black ${task.status === "processing" || task.status === "queued" ? "shimmer" : ""}`}>{task.source_title}</h1>
+                    <h1 className={`text-2xl font-bold text-foreground ${task.status === "processing" || task.status === "queued" ? "shimmer" : ""}`}>{task.source_title}</h1>
                     <div className="flex items-center gap-1">
                       <Button
                         size="sm"
@@ -912,7 +914,7 @@ export default function TaskPage() {
                         <div className="p-6 flex-1">
                           <div className="flex items-start justify-between mb-4">
                             <div>
-                              <h3 className="font-semibold text-lg text-black mb-1">
+                              <h3 className="font-semibold text-lg text-foreground mb-1">
                                 {clip.hook_title || `Clip ${clip.clip_order}`}
                               </h3>
                               <div className="flex items-center gap-2 text-sm text-gray-600">
@@ -1035,7 +1037,7 @@ export default function TaskPage() {
                   <div className="w-16 h-16 bg-blue-100 rounded-full flex items-center justify-center mx-auto mb-4">
                     <Clock className="w-8 h-8 text-blue-500 animate-pulse" />
                   </div>
-                  <h2 className="text-xl font-semibold text-black mb-2">Still Generating...</h2>
+                  <h2 className="text-xl font-semibold text-foreground mb-2">Still Generating...</h2>
                   <p className="text-gray-600">
                     Your clips are being generated. This page will refresh automatically when they&apos;re ready.
                   </p>
@@ -1240,7 +1242,7 @@ export default function TaskPage() {
                             />
                             Select for merge
                           </label>
-                          <h3 className="font-semibold text-lg text-black mb-1">
+                          <h3 className="font-semibold text-lg text-foreground mb-1">
                             {clip.hook_title || `Clip ${clip.clip_order}`}
                           </h3>
                           <div className="flex items-center gap-2 text-sm text-gray-600">
@@ -1272,7 +1274,7 @@ export default function TaskPage() {
                       {clip.virality_score > 0 && (
                         <div className="mb-4 p-3 bg-gray-50 rounded-lg">
                           <div className="flex items-center justify-between mb-3">
-                            <h4 className="font-medium text-black text-sm flex items-center gap-2">
+                            <h4 className="font-medium text-foreground text-sm flex items-center gap-2">
                               <Zap className="w-4 h-4" />
                               Virality Score
                             </h4>

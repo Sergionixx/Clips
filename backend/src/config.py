@@ -18,6 +18,7 @@ class Config:
         self.youtube_data_api_key = self._get_runtime_setting("YOUTUBE_DATA_API_KEY")
         self.ollama_base_url = self._get_runtime_setting("OLLAMA_BASE_URL")
         self.ollama_api_key = self._get_runtime_setting("OLLAMA_API_KEY")
+        self.sentry_dsn = self._get_optional_env("SENTRY_DSN")
 
         self.whisper_model = os.getenv("WHISPER_MODEL", "large-v3-turbo")
         self.whisper_language = os.getenv("WHISPER_LANGUAGE", "es")

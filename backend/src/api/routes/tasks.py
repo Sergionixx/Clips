@@ -245,9 +245,9 @@ async def create_task(request: Request, db: AsyncSession = Depends(get_db)):
     output_format = data.get("output_format", "vertical")
     if output_format not in VALID_OUTPUT_FORMATS:
         output_format = "vertical"
-    add_subtitles = data.get("add_subtitles", True)
+    add_subtitles = data.get("add_subtitles", False)
     if not isinstance(add_subtitles, bool):
-        add_subtitles = True
+        add_subtitles = False
     cleanup_settings = normalize_clip_cleanup_settings(
         data.get("cut_long_pauses"),
         data.get("pause_threshold_ms"),
@@ -939,7 +939,7 @@ async def resume_task(
         source_url = task.get("source_url")
         source_type = task.get("source_type")
         output_format = "vertical"
-        add_subtitles = True
+        add_subtitles = False
 
         metadata = await _load_task_source_metadata(task_id)
         if not source_url:
@@ -1042,7 +1042,7 @@ async def list_dead_letter_tasks():
 async def export_clip(
     task_id: str, clip_id: str, request: Request, db: AsyncSession = Depends(get_db)
 ):
-    """Start an export job for a clip with burnt-in subtitles."""
+    """Start export jobs for a clip in multiple formats with face tracking option."""
     try:
         payload = await request.json()
         caption_text = str(payload.get("caption_text", "")).strip()
@@ -1055,42 +1055,68 @@ async def export_clip(
         custom_subtitles = payload.get("custom_subtitles")
         video_segments = payload.get("video_segments")
         font_family = payload.get("font_family", "TikTokSans-Regular")
+        caption_template = payload.get("caption_template", "default")
+        
+        # Multiple export formats and face tracking toggles
+        formats = payload.get("formats", ["vertical"])
+        if not isinstance(formats, list) or not formats:
+            formats = ["vertical"]
+        face_tracking = bool(payload.get("face_tracking", False))
         
         user_id = await _get_user_id_from_headers(request, db)
         task_service = TaskService(db)
         await _require_task_owner(request, task_service, db, task_id)
         
         import time
-        job_id = f"export_{clip_id}_{trim_start}_{trim_end}_{int(time.time())}"
         queue_adapter = getattr(request.app.state, "queue_adapter", JobQueue)
-        await queue_adapter.enqueue_processing_job(
-            "export_video_task",
-            "fast",
-            task_id,
-            clip_id,
-            caption_text,
-            subtitle_size,
-            subtitle_x,
-            subtitle_y,
-            trim_start,
-            trim_end,
-            user_id,
-            custom_subtitles,
-            video_segments,
-            font_family,
-            _job_id=job_id
-        )
+        jobs = []
         
-        return {"job_id": job_id, "message": "Export started"}
+        for fmt in formats:
+            # Map format + face tracking
+            actual_format = fmt
+            if fmt == "vertical" and face_tracking:
+                actual_format = "vertical_pan"
+                
+            job_id = f"export_{clip_id}_{actual_format}_{int(time.time())}"
+            await queue_adapter.enqueue_processing_job(
+                "export_video_task",
+                "fast",
+                task_id,
+                clip_id,
+                caption_text,
+                subtitle_size,
+                subtitle_x,
+                subtitle_y,
+                trim_start,
+                trim_end,
+                user_id,
+                custom_subtitles,
+                video_segments,
+                font_family,
+                output_format=actual_format,
+                caption_template=caption_template,
+                _job_id=job_id
+            )
+            jobs.append({"format": fmt, "job_id": job_id})
+        
+        return {
+            "job_id": jobs[0]["job_id"] if jobs else None,
+            "jobs": jobs,
+            "message": "Export started"
+        }
     except Exception as e:
         logger.error(f"Error starting export: {e}")
         raise HTTPException(status_code=500, detail=str(e))
 
 @router.get("/{task_id}/clips/{clip_id}/export/download")
 async def download_exported_clip(
-    task_id: str, clip_id: str, request: Request, db: AsyncSession = Depends(get_db)
+    task_id: str,
+    clip_id: str,
+    request: Request,
+    format: str = "vertical",
+    db: AsyncSession = Depends(get_db),
 ):
-    """Download the exported clip."""
+    """Download the exported clip in the specified format."""
     try:
         task_service = TaskService(db)
         await _require_task_owner(request, task_service, db, task_id)
@@ -1099,10 +1125,30 @@ async def download_exported_clip(
             raise HTTPException(status_code=404, detail="Clip not found")
             
         input_path = Path(clip["file_path"])
-        output_filename = f"{clip['filename'].replace('.mp4', '')}_export.mp4"
-        output_path = input_path.parent / output_filename
         
-        if not output_path.exists():
+        # Backward compatibility fallback
+        old_path = input_path.parent / f"{clip['filename'].replace('.mp4', '')}_export.mp4"
+        
+        options_to_check = [format]
+        if format == "vertical":
+            options_to_check.append("vertical_pan")
+            
+        output_path = None
+        output_filename = None
+        
+        for fmt in options_to_check:
+            fname = f"{clip['filename'].replace('.mp4', '')}_export_{fmt}.mp4"
+            p = input_path.parent / fname
+            if p.exists():
+                output_path = p
+                output_filename = fname
+                break
+                
+        if not output_path and old_path.exists():
+            output_path = old_path
+            output_filename = f"{clip['filename'].replace('.mp4', '')}_export.mp4"
+            
+        if not output_path or not output_path.exists():
             raise HTTPException(status_code=404, detail="Exported file not found")
             
         return FileResponse(

@@ -147,7 +147,7 @@ class TaskService:
         caption_template: str = "default",
         processing_mode: str = "fast",
         output_format: str = "vertical",
-        add_subtitles: bool = True,
+        add_subtitles: bool = False,
         progress_callback: Optional[Callable] = None,
         should_cancel: Optional[Callable] = None,
         clip_ready_callback: Optional[Callable] = None,
@@ -159,6 +159,16 @@ class TaskService:
         """
         try:
             logger.info(f"Starting processing for task {task_id}")
+            
+            # Verify task exists and is not cancelled
+            task = await self.task_repo.get_task_by_id(self.db, task_id)
+            if not task:
+                logger.warning(f"Task {task_id} not found in database. Aborting processing.")
+                return {"status": "error", "error": "Task not found"}
+            if task.get("status") == "cancelled":
+                logger.warning(f"Task {task_id} is already cancelled. Aborting processing.")
+                return {"status": "cancelled"}
+
             started_at = datetime.utcnow()
             stage_timings: Dict[str, float] = {}
             cache_key = self._build_cache_key(url, source_type, processing_mode)
@@ -562,7 +572,7 @@ class TaskService:
         source_type = task.get("source_type")
         metadata = await self._load_task_source_settings(task_id)
         output_format = metadata.get("output_format", "vertical")
-        add_subtitles = metadata.get("add_subtitles", True)
+        add_subtitles = metadata.get("add_subtitles", False)
         cleanup_payload = cleanup_settings or {
             "cut_long_pauses": metadata.get("cut_long_pauses"),
             "pause_threshold_ms": metadata.get("pause_threshold_ms"),
@@ -965,7 +975,7 @@ class TaskService:
     async def _load_task_source_settings(self, task_id: str) -> Dict[str, Any]:
         defaults = {
             "output_format": "vertical",
-            "add_subtitles": True,
+            "add_subtitles": False,
             **normalize_clip_cleanup_settings(),
         }
         redis_client = redis.Redis(
