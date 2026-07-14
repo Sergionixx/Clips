@@ -147,7 +147,7 @@ class TaskService:
         caption_template: str = "default",
         processing_mode: str = "fast",
         output_format: str = "vertical",
-        add_subtitles: bool = False,
+        add_subtitles: bool = True,
         progress_callback: Optional[Callable] = None,
         should_cancel: Optional[Callable] = None,
         clip_ready_callback: Optional[Callable] = None,
@@ -572,7 +572,7 @@ class TaskService:
         source_type = task.get("source_type")
         metadata = await self._load_task_source_settings(task_id)
         output_format = metadata.get("output_format", "vertical")
-        add_subtitles = metadata.get("add_subtitles", False)
+        add_subtitles = metadata.get("add_subtitles", True)
         cleanup_payload = cleanup_settings or {
             "cut_long_pauses": metadata.get("cut_long_pauses"),
             "pause_threshold_ms": metadata.get("pause_threshold_ms"),
@@ -975,7 +975,7 @@ class TaskService:
     async def _load_task_source_settings(self, task_id: str) -> Dict[str, Any]:
         defaults = {
             "output_format": "vertical",
-            "add_subtitles": False,
+            "add_subtitles": True,
             **normalize_clip_cleanup_settings(),
         }
         redis_client = redis.Redis(

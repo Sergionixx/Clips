@@ -15,7 +15,7 @@ import { signOut, useSession } from "@/lib/auth-client";
 import { formatBillingPlanName, getPublicBillingPlans, isPaidBillingPlan, type BillingPlanId } from "@/lib/billing-plans";
 import { track } from "@/lib/datafast";
 import Link from "next/link";
-import { Type, Palette, CheckCircle, AlertCircle, Settings, ArrowLeft, Mail, KeyRound, ChevronRight } from "lucide-react";
+import { Type, Palette, CheckCircle, AlertCircle, Settings, ArrowLeft, Mail, KeyRound, ChevronRight, Pipette } from "lucide-react";
 
 interface UserPreferences {
   fontFamily: string;
@@ -384,6 +384,27 @@ export default function SettingsPage() {
                     disabled={isLoading}
                     className="w-12 h-10 rounded border border-gray-300 cursor-pointer disabled:cursor-not-allowed"
                   />
+                  {typeof window !== "undefined" && (window as any).EyeDropper && (
+                    <Button
+                      type="button"
+                      variant="outline"
+                      size="icon"
+                      disabled={isLoading}
+                      className="w-10 h-10 p-0 shrink-0"
+                      onClick={async () => {
+                        try {
+                          const eyeDropper = new (window as any).EyeDropper();
+                          const result = await eyeDropper.open();
+                          setFontColor(result.sRGBHex);
+                        } catch (e) {
+                          console.error(e);
+                        }
+                      }}
+                      title="Usar gotero"
+                    >
+                      <Pipette className="w-4 h-4" />
+                    </Button>
+                  )}
                   <Input
                     type="text"
                     value={fontColor}

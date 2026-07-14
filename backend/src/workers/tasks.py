@@ -25,7 +25,7 @@ async def process_video_task(
     caption_template: str = "default",
     processing_mode: str = "fast",
     output_format: str = "vertical",
-    add_subtitles: bool = False,
+    add_subtitles: bool = True,
     cleanup_settings: Dict[str, Any] | None = None,
 ) -> Dict[str, Any]:
     """

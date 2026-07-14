@@ -51,6 +51,7 @@ import {
   Settings2,
   Type,
   Clapperboard,
+  Pipette,
 } from "lucide-react";
 import { Tooltip, TooltipTrigger, TooltipContent, TooltipProvider } from "@/components/ui/tooltip";
 import { Progress } from "@/components/ui/progress";
@@ -1116,6 +1117,26 @@ export default function TaskPage() {
                         onChange={(e) => setProjectFontColor(e.target.value)}
                         className="h-9 w-9 rounded border border-gray-300 cursor-pointer"
                       />
+                      {typeof window !== "undefined" && (window as any).EyeDropper && (
+                        <Button
+                          type="button"
+                          variant="outline"
+                          size="icon"
+                          className="h-9 w-9 p-0 shrink-0"
+                          onClick={async () => {
+                            try {
+                              const eyeDropper = new (window as any).EyeDropper();
+                              const result = await eyeDropper.open();
+                              setProjectFontColor(result.sRGBHex);
+                            } catch (e) {
+                              console.error(e);
+                            }
+                          }}
+                          title="Usar gotero"
+                        >
+                          <Pipette className="w-4 h-4" />
+                        </Button>
+                      )}
                       <Input
                         value={projectFontColor}
                         onChange={(e) => setProjectFontColor(e.target.value)}

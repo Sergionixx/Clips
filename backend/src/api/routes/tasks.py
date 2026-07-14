@@ -245,9 +245,9 @@ async def create_task(request: Request, db: AsyncSession = Depends(get_db)):
     output_format = data.get("output_format", "vertical")
     if output_format not in VALID_OUTPUT_FORMATS:
         output_format = "vertical"
-    add_subtitles = data.get("add_subtitles", False)
+    add_subtitles = data.get("add_subtitles", True)
     if not isinstance(add_subtitles, bool):
-        add_subtitles = False
+        add_subtitles = True
     cleanup_settings = normalize_clip_cleanup_settings(
         data.get("cut_long_pauses"),
         data.get("pause_threshold_ms"),
@@ -939,7 +939,7 @@ async def resume_task(
         source_url = task.get("source_url")
         source_type = task.get("source_type")
         output_format = "vertical"
-        add_subtitles = False
+        add_subtitles = True
 
         metadata = await _load_task_source_metadata(task_id)
         if not source_url:

@@ -170,7 +170,7 @@ class VideoService:
         font_color: str = "#FFFFFF",
         caption_template: str = "default",
         output_format: str = "vertical",
-        add_subtitles: bool = False,
+        add_subtitles: bool = True,
         cleanup_settings: Optional[Dict[str, Any]] = None,
     ) -> List[Dict[str, Any]]:
         """
@@ -211,7 +211,7 @@ class VideoService:
         font_color: str = "#FFFFFF",
         caption_template: str = "default",
         output_format: str = "vertical",
-        add_subtitles: bool = False,
+        add_subtitles: bool = True,
         cleanup_settings: Optional[Dict[str, Any]] = None,
     ) -> Optional[Dict[str, Any]]:
         """Render a single clip in the thread pool and return clip_info dict, or None on failure."""
@@ -346,7 +346,7 @@ class VideoService:
         caption_template: str = "default",
         processing_mode: str = "fast",
         output_format: str = "vertical",
-        add_subtitles: bool = False,
+        add_subtitles: bool = True,
         cached_transcript: Optional[str] = None,
         cached_analysis_json: Optional[str] = None,
         progress_callback: Optional[Callable[[int, str, str], Awaitable[None]]] = None,
