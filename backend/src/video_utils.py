@@ -204,6 +204,33 @@ def _assemblyai_speech_model_value(speech_model: str):
     return aai.SpeechModel.universal
 
 
+def _resolve_whisper_runtime(requested_device: str, requested_compute_type: str, torch_module) -> Tuple[str, str, bool]:
+    """Resolve the device/compute config for Whisper with a CPU fallback."""
+    normalized_device = (requested_device or "auto").strip().lower() or "auto"
+    normalized_compute_type = (requested_compute_type or "auto").strip().lower() or "auto"
+
+    if normalized_device == "auto":
+        device = "cuda" if getattr(torch_module.cuda, "is_available", lambda: False)() else "cpu"
+    else:
+        device = normalized_device
+
+    if normalized_compute_type == "auto":
+        compute_type = "float16" if device == "cuda" else "int8"
+    else:
+        compute_type = normalized_compute_type
+
+    fallback_used = False
+    if device == "cuda" and not getattr(torch_module.cuda, "is_available", lambda: False)():
+        logger.warning(
+            "Whisper requested CUDA but PyTorch reports no available CUDA devices; falling back to CPU"
+        )
+        device = "cpu"
+        compute_type = "int8"
+        fallback_used = True
+
+    return device, compute_type, fallback_used
+
+
 def get_video_transcript(video_path: Path, speech_model: str = "universal") -> str:
     """Get transcript using Faster-Whisper (local) or AssemblyAI."""
     logger.info(f"Getting transcript for: {video_path}")
@@ -215,13 +242,25 @@ def get_video_transcript(video_path: Path, speech_model: str = "universal") -> s
         
         model_size = runtime_config.whisper_model or "base"
         language = runtime_config.whisper_language or "es"
-        
-        # Determine compute type based on availability
+
         import torch
-        device = "cuda" if torch.cuda.is_available() else "cpu"
-        compute_type = "float16" if device == "cuda" else "int8"
-        
-        logger.info(f"Loading WhisperModel '{model_size}' on {device} ({compute_type}) for language '{language}'")
+
+        requested_device = (runtime_config.whisper_device or "auto").strip().lower()
+        requested_compute_type = (runtime_config.whisper_compute_type or "auto").strip().lower()
+        device, compute_type, fallback_used = _resolve_whisper_runtime(
+            requested_device, requested_compute_type, torch
+        )
+
+        logger.info(
+            "Loading WhisperModel '%s' on %s (%s) for language '%s'",
+            model_size,
+            device,
+            compute_type,
+            language,
+        )
+        if fallback_used:
+            logger.info("Whisper runtime fallback applied: using CPU instead of requested CUDA")
+
         model = WhisperModel(model_size, device=device, compute_type=compute_type)
         segments, info = model.transcribe(
             str(transcription_media_path),

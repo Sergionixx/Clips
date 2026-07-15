@@ -20,8 +20,12 @@ class Config:
         self.ollama_api_key = self._get_runtime_setting("OLLAMA_API_KEY")
         self.sentry_dsn = self._get_optional_env("SENTRY_DSN")
 
-        self.whisper_model = os.getenv("WHISPER_MODEL", "large-v3-turbo")
+        self.whisper_model = os.getenv("WHISPER_MODEL") or os.getenv(
+            "WHISPER_MODEL_SIZE", "large-v3-turbo"
+        )
         self.whisper_language = os.getenv("WHISPER_LANGUAGE", "es")
+        self.whisper_device = os.getenv("WHISPER_DEVICE", "auto").strip().lower() or "auto"
+        self.whisper_compute_type = os.getenv("WHISPER_COMPUTE_TYPE", "auto").strip().lower() or "auto"
         self.llm = self._get_runtime_setting("LLM") or self._infer_default_llm()
         self.assembly_ai_api_key = self._get_runtime_setting("ASSEMBLY_AI_API_KEY")
         self.assembly_ai_http_timeout_seconds = int(
