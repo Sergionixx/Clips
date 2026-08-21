@@ -340,6 +340,17 @@ class TaskService:
                 perf_counter() - render_start, 3
             )
 
+            if not clip_ids:
+                await self.cache_repo.upsert_cache(
+                    self.db,
+                    cache_key=cache_key,
+                    source_url=url,
+                    source_type=source_type,
+                    transcript_text=result.get("transcript"),
+                    analysis_json=None,
+                )
+                raise ValueError("No clips could be rendered from the selected segments.")
+
             # Mark as completed
             await self.task_repo.update_task_status(
                 self.db,
@@ -948,6 +959,61 @@ class TaskService:
             accumulated_offset += (range_end - range_start)
 
         return clip_words
+
+    async def get_editor_source_path(self, task_id: str, clip_id: str) -> Path:
+        """Return a caption-free clip for the non-destructive editor."""
+        clip = await self.clip_repo.get_clip_by_id(self.db, clip_id)
+        if not clip or clip.get("task_id") != task_id:
+            raise ValueError("Clip not found")
+
+        output_dir = Path(self.config.temp_dir) / "editor_sources" / task_id
+        output_dir.mkdir(parents=True, exist_ok=True)
+        cached_path = output_dir / f"{clip_id}.mp4"
+        if cached_path.exists() and cached_path.stat().st_size > 0:
+            return cached_path
+
+        task = await self.task_repo.get_task_by_id(self.db, task_id)
+        if not task:
+            raise ValueError("Task not found")
+        source_url = task.get("source_url")
+        source_type = task.get("source_type")
+        if not source_url or not source_type:
+            raise ValueError("Task source is unavailable")
+
+        if source_type == "youtube":
+            downloaded = await self.video_service.download_video(source_url)
+            if not downloaded:
+                raise ValueError("Unable to download the source video")
+            video_path = Path(downloaded)
+        else:
+            video_path = self.video_service.resolve_local_video_path(source_url)
+            if not video_path.exists():
+                raise ValueError("Source video file no longer exists")
+
+        source_ranges = self._get_clip_source_ranges(clip)
+        bounds = source_range_bounds(source_ranges)
+        if not bounds:
+            raise ValueError("Clip has no source mapping")
+
+        settings = await self._load_task_source_settings(task_id)
+        rendered = await self.video_service.create_single_clip(
+            video_path=video_path,
+            segment={
+                "start_time": self._seconds_to_mmss(bounds[0]),
+                "end_time": self._seconds_to_mmss(bounds[1]),
+                "keep_ranges": source_ranges,
+                "text": clip.get("text") or "",
+            },
+            clip_index=0,
+            output_dir=output_dir,
+            output_format=settings.get("output_format", "vertical"),
+            add_subtitles=False,
+        )
+        if not rendered:
+            raise ValueError("Unable to create a clean editor source")
+
+        Path(rendered["path"]).replace(cached_path)
+        return cached_path
 
     async def get_performance_metrics(self) -> Dict[str, Any]:
         """Return aggregate processing performance metrics."""

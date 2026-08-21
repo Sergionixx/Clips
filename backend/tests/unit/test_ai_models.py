@@ -51,3 +51,25 @@ def test_transcript_analysis_accepts_local_llm_broll_shape():
     assert broll.timestamp == "00:00"
     assert broll.duration == 3.0
     assert broll.search_term == "programming tutorial channels, AI comparison graphic"
+
+
+def test_transcript_analysis_unwraps_ollama_tool_result():
+    analysis = TranscriptAnalysis.model_validate(
+        {
+            "name": "final_result",
+            "parameters": {
+                "most_relevant_segments": [
+                    {
+                        "start_time": "00:00",
+                        "end_time": "00:15",
+                        "text": "A valid segment wrapped by the local model.",
+                    }
+                ],
+                "summary": "Wrapped output.",
+                "key_topics": ["Ollama"],
+            },
+        }
+    )
+
+    assert analysis.summary == "Wrapped output."
+    assert analysis.most_relevant_segments[0].text == "A valid segment wrapped by the local model."

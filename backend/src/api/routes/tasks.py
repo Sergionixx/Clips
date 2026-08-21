@@ -27,6 +27,7 @@ from ...video_utils import VALID_OUTPUT_FORMATS
 from ...admin_auth import require_admin_user
 import redis.asyncio as redis
 from ...clip_editor import export_with_preset, EXPORT_PRESETS
+from ...export_paths import editor_export_path
 
 logger = logging.getLogger(__name__)
 router = APIRouter(prefix="/tasks", tags=["tasks"])
@@ -595,6 +596,31 @@ async def get_clip_file(
         raise HTTPException(status_code=500, detail=f"Error serving clip file: {str(e)}")
 
 
+@router.get("/{task_id}/clips/{clip_id}/editor-source")
+async def get_editor_source(
+    task_id: str, clip_id: str, request: Request, db: AsyncSession = Depends(get_db)
+):
+    """Serve a caption-free source generated for the editor."""
+    try:
+        task_service = TaskService(db)
+        await _require_task_owner(request, task_service, db, task_id)
+        source_path = await task_service.get_editor_source_path(task_id, clip_id)
+        return FileResponse(
+            path=str(source_path),
+            media_type="video/mp4",
+            filename=f"{clip_id}_editor_source.mp4",
+            content_disposition_type="inline",
+            headers={"Cache-Control": "private, max-age=3600"},
+        )
+    except ValueError as e:
+        raise HTTPException(status_code=404, detail=str(e))
+    except HTTPException:
+        raise
+    except Exception as e:
+        logger.error(f"Error serving editor source: {e}")
+        raise HTTPException(status_code=500, detail=f"Error serving editor source: {str(e)}")
+
+
 @router.patch("/{task_id}/clips/{clip_id}")
 async def trim_clip(
     task_id: str, clip_id: str, request: Request, db: AsyncSession = Depends(get_db)
@@ -1059,11 +1085,13 @@ async def export_clip(
         font_family = payload.get("font_family", "TikTokSans-Regular")
         caption_template = payload.get("caption_template", "default")
         
-        # Multiple export formats and face tracking toggles
-        formats = payload.get("formats", ["vertical"])
+        # Export either the finished video or a transparent subtitle overlay.
+        formats = payload.get("formats", ["video"])
         if not isinstance(formats, list) or not formats:
-            formats = ["vertical"]
-        face_tracking = bool(payload.get("face_tracking", False))
+            formats = ["video"]
+        formats = [fmt for fmt in formats if fmt in {"video", "captions"}]
+        if not formats:
+            raise HTTPException(status_code=400, detail="Invalid export format")
         burn_subtitles = bool(payload.get("burn_subtitles", True))
         
         user_id = await _get_user_id_from_headers(request, db)
@@ -1075,12 +1103,7 @@ async def export_clip(
         jobs = []
         
         for fmt in formats:
-            # Map format + face tracking
-            actual_format = fmt
-            if fmt == "vertical" and face_tracking:
-                actual_format = "vertical_pan"
-                
-            job_id = f"export_{clip_id}_{actual_format}_{int(time.time())}"
+            job_id = f"export_{clip_id}_{fmt}_{int(time.time())}"
             await queue_adapter.enqueue_processing_job(
                 "export_video_task",
                 "fast",
@@ -1096,9 +1119,9 @@ async def export_clip(
                 custom_subtitles,
                 video_segments,
                 font_family,
-                output_format=actual_format,
+                output_format=fmt,
                 caption_template=caption_template,
-                add_subtitles=burn_subtitles,
+                burn_subtitles=burn_subtitles,
                 _job_id=job_id
             )
             jobs.append({"format": fmt, "job_id": job_id})
@@ -1108,6 +1131,8 @@ async def export_clip(
             "jobs": jobs,
             "message": "Export started"
         }
+    except HTTPException:
+        raise
     except Exception as e:
         logger.error(f"Error starting export: {e}")
         raise HTTPException(status_code=500, detail=str(e))
@@ -1128,36 +1153,19 @@ async def download_exported_clip(
         if not clip:
             raise HTTPException(status_code=404, detail="Clip not found")
             
-        input_path = Path(clip["file_path"])
-        
-        # Backward compatibility fallback
-        old_path = input_path.parent / f"{clip['filename'].replace('.mp4', '')}_export.mp4"
-        
-        options_to_check = [format]
-        if format == "vertical":
-            options_to_check.append("vertical_pan")
-            
-        output_path = None
-        output_filename = None
-        
-        for fmt in options_to_check:
-            fname = f"{clip['filename'].replace('.mp4', '')}_export_{fmt}.mp4"
-            p = input_path.parent / fname
-            if p.exists():
-                output_path = p
-                output_filename = fname
-                break
-                
-        if not output_path and old_path.exists():
-            output_path = old_path
-            output_filename = f"{clip['filename'].replace('.mp4', '')}_export.mp4"
-            
-        if not output_path or not output_path.exists():
+        stem = Path(clip["filename"]).stem
+        is_caption_overlay = format == "captions"
+        extension = ".webm" if is_caption_overlay else ".mp4"
+        safe_format = "captions" if is_caption_overlay else "video"
+        output_filename = f"{stem}_export_{safe_format}{extension}"
+        output_path = editor_export_path(task_id, clip_id, safe_format)
+
+        if not output_path.exists():
             raise HTTPException(status_code=404, detail="Exported file not found")
-            
+
         return FileResponse(
             path=str(output_path),
-            media_type="video/mp4",
+            media_type="video/webm" if is_caption_overlay else "video/mp4",
             filename=output_filename,
             content_disposition_type="attachment"
         )

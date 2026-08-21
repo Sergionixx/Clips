@@ -29,6 +29,12 @@ COPY pyproject.toml uv.lock* ./
 # Create virtual environment and install dependencies using uv sync
 RUN uv venv .venv && uv sync
 
+# CTranslate2 currently targets CUDA 12. The PyTorch dependency may install
+# newer CUDA runtime wheels, so keep the CUDA 12 BLAS/cuDNN libraries explicit.
+RUN uv pip install nvidia-cublas-cu12 nvidia-cudnn-cu12
+
+ENV LD_LIBRARY_PATH="/app/.venv/lib/python3.11/site-packages/nvidia/cublas/lib:/app/.venv/lib/python3.11/site-packages/nvidia/cudnn/lib:${LD_LIBRARY_PATH}"
+
 # Force update yt-dlp to the absolute latest version to handle YouTube API changes
 # Also install from git to get the very latest commits
 RUN uv pip install --upgrade --force-reinstall yt-dlp

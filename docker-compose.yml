@@ -95,6 +95,7 @@ services:
       - NVIDIA_DRIVER_CAPABILITIES=compute,utility
       - DATABASE_URL=postgresql+asyncpg://supoclip:supoclip_password@postgres:5432/supoclip
       - TEMP_DIR=/app/uploads
+      - EXPORT_DIR=/app/clips/exports
       - REDIS_HOST=redis
       - REDIS_PORT=6379
       - REDIS_PASSWORD=${REDIS_PASSWORD}
@@ -201,6 +202,7 @@ services:
       - NVIDIA_DRIVER_CAPABILITIES=compute,utility
       - DATABASE_URL=postgresql+asyncpg://supoclip:supoclip_password@postgres:5432/supoclip
       - TEMP_DIR=/app/uploads
+      - EXPORT_DIR=/app/clips/exports
       - REDIS_HOST=redis
       - REDIS_PORT=6379
       - REDIS_PASSWORD=${REDIS_PASSWORD}

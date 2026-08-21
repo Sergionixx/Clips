@@ -167,14 +167,7 @@ export async function createSocialImageResponse() {
               lineHeight: 1,
             }}
           >
-            Supo
-            <span
-              style={{
-                color: "#6b6b67",
-              }}
-            >
-              Clip
-            </span>
+            Corta
           </div>
 
           <div
@@ -187,7 +180,7 @@ export async function createSocialImageResponse() {
               lineHeight: 1,
             }}
           >
-            Turn long videos into viral-ready shorts
+            Editor de clips con IA local
           </div>
 
           <div
@@ -197,7 +190,7 @@ export async function createSocialImageResponse() {
               marginTop: 8,
             }}
           >
-            {["AI-Powered", "Auto Subtitles", "9:16 Vertical", "Open Source"].map(
+            {["Corte preciso", "Subtitulos", "Video vertical", "IA local"].map(
               (label) => (
                 <div
                   key={label}

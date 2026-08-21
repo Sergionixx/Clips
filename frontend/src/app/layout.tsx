@@ -42,22 +42,22 @@ const shouldTrackLocalhost = process.env.NEXT_PUBLIC_DATAFAST_ALLOW_LOCALHOST ==
 const isDataFastEnabled = Boolean(dataFastWebsiteId && dataFastDomain);
 
 export const metadata: Metadata = {
-  title: "SupoClip",
-  description: "Turn long videos into viral-ready shorts.",
+  title: "Corta | Editor de clips con IA local",
+  description: "Corta videos, ajusta subtitulos y exporta clips verticales con IA local.",
   metadataBase: getMetadataBase(),
   icons: {
-    icon: "/icon.png",
+    icon: "/icon.svg",
   },
   openGraph: {
-    title: "SupoClip",
-    description: "Turn long videos into viral-ready shorts.",
-    siteName: "SupoClip",
+    title: "Corta | Editor de clips con IA local",
+    description: "Corta videos, ajusta subtitulos y exporta clips verticales con IA local.",
+    siteName: "Corta",
     type: "website",
   },
   twitter: {
     card: "summary_large_image",
-    title: "SupoClip",
-    description: "Turn long videos into viral-ready shorts.",
+    title: "Corta | Editor de clips con IA local",
+    description: "Corta videos, ajusta subtitulos y exporta clips verticales con IA local.",
   },
 };
 

@@ -3,14 +3,13 @@
 import { useState, useRef, useEffect } from "react";
 import { Button } from "@/components/ui/button";
 import { Avatar, AvatarFallback, AvatarImage } from "@/components/ui/avatar";
-import { AlertCircle, Loader2, Upload, ArrowRight, Film } from "lucide-react";
+import { AlertCircle, CheckCircle2, Film, FolderOpen, ListVideo, Loader2, Scissors, Upload, X } from "lucide-react";
 import { Badge } from "@/components/ui/badge";
 import { signOut, useSession } from "@/lib/auth-client";
 import { formatBillingPlanName } from "@/lib/billing-plans";
 import { track } from "@/lib/datafast";
 import { formatSupportMessage, parseApiError } from "@/lib/api-error";
 import Link from "next/link";
-import Image from "next/image";
 import LandingPage from "@/components/landing-page";
 import { Skeleton } from "@/components/ui/skeleton";
 import { isLandingOnlyModeEnabled } from "@/lib/app-flags";
@@ -43,42 +42,48 @@ type ProxyUploadAuthorization = {
 
 type UploadAuthorization = DirectUploadAuthorization | ProxyUploadAuthorization;
 
-const extractYouTubeVideoId = (value: string): string | null => {
-  const input = value.trim();
-  if (!input) return null;
+type UploadItemStatus = "ready" | "uploading" | "queued" | "error";
 
-  try {
-    const parsed = new URL(input);
-    const host = parsed.hostname.replace(/^www\./, "");
+interface UploadItem {
+  id: string;
+  file: File;
+  relativePath: string;
+  status: UploadItemStatus;
+  error?: string;
+  taskId?: string;
+}
 
-    if (host === "youtu.be") {
-      const id = parsed.pathname.split("/").filter(Boolean)[0];
-      return id && id.length === 11 ? id : null;
-    }
+interface DroppedEntry {
+  isFile: boolean;
+  isDirectory: boolean;
+  name: string;
+  file: (callback: (file: File) => void, error?: (reason: unknown) => void) => void;
+  createReader: () => { readEntries: (callback: (entries: DroppedEntry[]) => void, error?: (reason: unknown) => void) => void };
+}
 
-    if (host === "youtube.com" || host === "m.youtube.com" || host === "music.youtube.com") {
-      const fromSearch = parsed.searchParams.get("v");
-      if (fromSearch && fromSearch.length === 11) {
-        return fromSearch;
-      }
+const VIDEO_EXTENSIONS = new Set(["mp4", "mov", "avi", "mkv", "webm", "m4v"]);
 
-      const pathParts = parsed.pathname.split("/").filter(Boolean);
-      const embedId = pathParts[0] === "embed" ? pathParts[1] : null;
-      if (embedId && embedId.length === 11) {
-        return embedId;
-      }
-    }
-  } catch {
-    return null;
+function isVideoFile(file: File) {
+  const extension = file.name.split(".").pop()?.toLowerCase() || "";
+  return file.type.startsWith("video/") || VIDEO_EXTENSIONS.has(extension);
+}
+
+async function filesFromEntry(entry: DroppedEntry, prefix = ""): Promise<Array<{ file: File; path: string }>> {
+  if (entry.isFile) {
+    const file = await new Promise<File>((resolve, reject) => entry.file(resolve, reject));
+    return [{ file, path: `${prefix}${file.name}` }];
   }
-
-  return null;
-};
-
-const getYouTubeThumbnailUrl = (value: string): string | null => {
-  const videoId = extractYouTubeVideoId(value);
-  return videoId ? `https://i.ytimg.com/vi/${videoId}/hqdefault.jpg` : null;
-};
+  if (!entry.isDirectory) return [];
+  const reader = entry.createReader();
+  const children: DroppedEntry[] = [];
+  for (;;) {
+    const batch = await new Promise<DroppedEntry[]>((resolve, reject) => reader.readEntries(resolve, reject));
+    if (!batch.length) break;
+    children.push(...batch);
+  }
+  const nested = await Promise.all(children.map((child) => filesFromEntry(child, `${prefix}${entry.name}/`)));
+  return nested.flat();
+}
 
 async function requestUploadAuthorization(): Promise<UploadAuthorization> {
   const response = await fetch("/api/upload/authorization", {
@@ -165,15 +170,15 @@ export default function Home() {
   const [progress, setProgress] = useState(0);
   const [statusMessage, setStatusMessage] = useState("");
   const [sourceType, setSourceType] = useState<"youtube" | "upload">("upload");
-  const [fileName, setFileName] = useState<string | null>(null);
+  const [uploadItems, setUploadItems] = useState<UploadItem[]>([]);
   const [error, setError] = useState<string | null>(null);
   const fileInputRef = useRef<HTMLInputElement | null>(null);
+  const folderInputRef = useRef<HTMLInputElement | null>(null);
   const { data: session, isPending } = useSession();
   const isAdmin = Boolean((session?.user as { is_admin?: boolean } | undefined)?.is_admin);
 
   // Billing and UI states
   const [billingSummary, setBillingSummary] = useState<BillingSummary | null>(null);
-  const youtubeThumbnailUrl = sourceType === "youtube" ? getYouTubeThumbnailUrl(url) : null;
 
   // Load billing summary
   useEffect(() => {
@@ -196,34 +201,47 @@ export default function Home() {
     fetchBillingSummary();
   }, [session?.user?.id]);
 
-  const fileRef = useRef<File | null>(null);
-
-  const handleFileChange = (e: React.ChangeEvent<HTMLInputElement>) => {
-    const file = e.target.files?.[0] || null;
-    fileRef.current = file;
-    setFileName(file ? file.name : null);
+  const addFiles = (entries: Array<{ file: File; path?: string }>) => {
+    const videos = entries.filter(({ file }) => isVideoFile(file) && file.size <= MAX_VIDEO_UPLOAD_BYTES);
+    setUploadItems((current) => {
+      const existing = new Set(current.map((item) => `${item.file.name}:${item.file.size}:${item.file.lastModified}`));
+      const additions = videos
+        .filter(({ file }) => !existing.has(`${file.name}:${file.size}:${file.lastModified}`))
+        .map(({ file, path }) => ({
+          id: `${file.name}:${file.size}:${file.lastModified}`,
+          file,
+          relativePath: path || file.webkitRelativePath || file.name,
+          status: "ready" as const,
+        }));
+      return [...current, ...additions];
+    });
     setSourceType("upload");
+  };
+
+  const handleFileChange = (event: React.ChangeEvent<HTMLInputElement>) => {
+    addFiles(Array.from(event.target.files ?? []).map((file) => ({ file })));
+    event.target.value = "";
   };
 
   const handleDragOver = (e: React.DragEvent) => {
     e.preventDefault();
   };
 
-  const handleDrop = (e: React.DragEvent) => {
+  const handleDrop = async (e: React.DragEvent) => {
     e.preventDefault();
-    const file = e.dataTransfer.files?.[0] || null;
-    if (file && file.type.startsWith("video/")) {
-      fileRef.current = file;
-      setFileName(file.name);
-      setSourceType("upload");
+    const entries = Array.from(e.dataTransfer.items ?? [])
+      .map((item) => item.webkitGetAsEntry?.() as unknown as DroppedEntry | null)
+      .filter((entry): entry is DroppedEntry => entry !== null);
+    if (entries.length) {
+      const files = (await Promise.all(entries.map((entry) => filesFromEntry(entry)))).flat();
+      addFiles(files);
+    } else {
+      addFiles(Array.from(e.dataTransfer.files ?? []).map((file) => ({ file })));
     }
   };
 
   const generationRequiresUpgrade =
     Boolean(billingSummary?.monetization_enabled && !billingSummary.can_create_task);
-  const generationGateMessage =
-    billingSummary?.reason || "Choose a paid plan to process videos.";
-
   const handleSignOut = async () => {
     await signOut();
     window.location.href = "/sign-in";
@@ -232,7 +250,8 @@ export default function Home() {
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
 
-    if (sourceType === "upload" && !fileRef.current) return;
+    const pendingItems = uploadItems.filter((item) => item.status === "ready" || item.status === "error");
+    if (sourceType === "upload" && !pendingItems.length) return;
     if (sourceType === "youtube" && !url.trim()) return;
     if (!session?.user?.id || generationRequiresUpgrade) return;
 
@@ -242,68 +261,43 @@ export default function Home() {
     setStatusMessage("");
 
     try {
-      let videoUrl = url;
-
-      // If uploading file, upload it first
-      if (sourceType === "upload" && fileRef.current) {
-        setStatusMessage("Uploading video file...");
-        setProgress(5);
-        videoUrl = await uploadVideoFile(fileRef.current);
+      let completed = 0;
+      for (const item of pendingItems) {
+        setUploadItems((current) => current.map((entry) => entry.id === item.id ? { ...entry, status: "uploading", error: undefined } : entry));
+        setStatusMessage(`Subiendo ${completed + 1} de ${pendingItems.length}`);
+        try {
+          const videoUrl = await uploadVideoFile(item.file);
+          const startResponse = await fetch("/api/tasks/create", {
+            method: "POST",
+            headers: { "Content-Type": "application/json" },
+            body: JSON.stringify({
+              source: { url: videoUrl, title: item.relativePath },
+              font_options: { font_family: "THEBOLDFONT", font_size: 24, font_color: "#FFFFFF" },
+              caption_template: "default",
+              include_broll: false,
+              processing_mode: "fast",
+              output_format: "vertical",
+              add_subtitles: true,
+              cut_long_pauses: false,
+              pause_threshold_ms: 900,
+              remove_filler_words: false,
+              filtered_words: [],
+            }),
+          });
+          if (!startResponse.ok) {
+            const startError = await parseApiError(startResponse, `API error: ${startResponse.status}`);
+            throw new Error(formatSupportMessage(startError));
+          }
+          const startResult = await startResponse.json() as { task_id: string };
+          setUploadItems((current) => current.map((entry) => entry.id === item.id ? { ...entry, status: "queued", taskId: startResult.task_id } : entry));
+          track("task_created", { source_type: "upload", processing_mode: "fast" });
+        } catch (itemError) {
+          setUploadItems((current) => current.map((entry) => entry.id === item.id ? { ...entry, status: "error", error: itemError instanceof Error ? itemError.message : "No se pudo cargar" } : entry));
+        }
+        completed += 1;
+        setProgress(Math.round((completed / pendingItems.length) * 100));
       }
-
-      // Start the task with defaults (customizations are done in editor)
-      const startResponse = await fetch("/api/tasks/create", {
-        method: 'POST',
-        headers: {
-          'Content-Type': 'application/json',
-        },
-        body: JSON.stringify({
-          source: {
-            url: videoUrl,
-            title: fileRef.current?.name || null
-          },
-          font_options: {
-            font_family: "THEBOLDFONT",
-            font_size: 24,
-            font_color: "#FFFFFF"
-          },
-          caption_template: "default",
-          include_broll: false,
-          processing_mode: "fast",
-          output_format: "vertical",
-          add_subtitles: true,
-          cut_long_pauses: false,
-          pause_threshold_ms: 900,
-          remove_filler_words: false,
-          filtered_words: [],
-        }),
-      });
-
-      if (!startResponse.ok) {
-        const startError = await parseApiError(
-          startResponse,
-          `API error: ${startResponse.status}`
-        );
-        throw new Error(formatSupportMessage(startError));
-      }
-
-      const startResult = await startResponse.json();
-      const taskIdFromStart = startResult.task_id;
-      track("task_created", {
-        source_type: sourceType,
-        caption_template: "default",
-        include_broll: false,
-        output_format: "vertical",
-        add_subtitles: true,
-        cut_long_pauses: false,
-        pause_threshold_ms: 900,
-        remove_filler_words: false,
-        filtered_words: [],
-        processing_mode: "fast",
-      });
-      
-      // Redirect immediately to the task page
-      window.location.href = `/tasks/${taskIdFromStart}`;
+      setStatusMessage("Carga terminada");
 
     } catch (error) {
       console.error('Error processing video:', error);
@@ -312,8 +306,6 @@ export default function Home() {
       setIsLoading(false);
       setProgress(0);
       setStatusMessage("");
-      setFileName(null);
-      fileRef.current = null;
       setUrl("");
       if (fileInputRef.current) {
         fileInputRef.current.value = "";
@@ -342,14 +334,10 @@ export default function Home() {
       <header className="border-b border-stone-800 bg-[#0e0e10]/80 backdrop-blur-md z-30 sticky top-0">
         <div className="w-full px-6 py-4 flex justify-between items-center">
           <div className="flex items-center gap-3">
-            <Image
-              src="/logo.png"
-              alt="SupoClip"
-              width={24}
-              height={24}
-              className="rounded-md border border-stone-800"
-            />
-            <h1 className="text-lg font-semibold tracking-tight text-white">SupoClip</h1>
+            <span className="flex size-7 items-center justify-center bg-[#ef3e2f] text-white" aria-hidden="true">
+              <Scissors className="size-4" />
+            </span>
+            <h1 className="text-lg font-semibold tracking-tight text-white">Corta</h1>
           </div>
 
           <div className="flex items-center gap-4">
@@ -402,65 +390,82 @@ export default function Home() {
       {/* Main Screen: Local File Upload */}
       <main className="flex-1 flex flex-col w-full h-[calc(100vh-68px)] overflow-hidden">
         <section className="flex-1 bg-[#121214] p-10 flex flex-col justify-center items-center">
-          <div className="max-w-md w-full space-y-8">
+          <div className="max-w-3xl w-full space-y-6">
             <div className="space-y-3 text-center">
               <div className="w-12 h-12 rounded-xl bg-stone-900 border border-stone-800 flex items-center justify-center mx-auto">
                 <Upload className="w-6 h-6 text-stone-400" />
               </div>
-              <h2 className="text-2xl font-bold tracking-tight text-white">Upload Local Video</h2>
-              <p className="text-sm text-stone-400">Drag and drop a video file or click to select from your computer.</p>
+              <h2 className="text-2xl font-bold tracking-tight text-white">Importar videos</h2>
+              <p className="text-sm text-stone-400">Arrastra varios videos o carpetas completas.</p>
             </div>
 
             <div
               onDragOver={handleDragOver}
-              onDrop={handleDrop}
-              onClick={() => fileInputRef.current?.click()}
-              className={`w-full aspect-video border-2 border-dashed rounded-xl flex flex-col items-center justify-center p-6 text-center cursor-pointer transition-all duration-300 bg-stone-900/20 ${
-                fileName ? "border-stone-500 bg-stone-900/40" : "border-stone-800 hover:border-stone-700 hover:bg-stone-900/30"
-              }`}
+              onDrop={(event) => void handleDrop(event)}
+              className="flex min-h-44 w-full flex-col items-center justify-center rounded-lg border-2 border-dashed border-stone-800 bg-stone-900/20 p-6 text-center transition hover:border-stone-700 hover:bg-stone-900/30"
             >
               <input
                 type="file"
                 ref={fileInputRef}
                 onChange={handleFileChange}
                 accept="video/*"
+                multiple
                 className="hidden"
               />
-              
-              {fileName ? (
-                <div className="space-y-3">
-                  <Film className="w-10 h-10 text-stone-400 mx-auto" />
-                  <div>
-                    <p className="text-sm font-semibold text-white truncate max-w-xs">{fileName}</p>
-                    <p className="text-xs text-stone-500">Video File Selected</p>
-                  </div>
-                </div>
-              ) : (
-                <div className="space-y-2">
-                  <Upload className="w-8 h-8 text-stone-600 mx-auto" />
-                  <p className="text-sm text-stone-300">Click or Drag video here</p>
-                  <p className="text-xs text-stone-600 font-medium">MP4, MOV or AVI files up to 1GB</p>
-                </div>
-              )}
+              <input
+                type="file"
+                ref={(element) => {
+                  folderInputRef.current = element;
+                  element?.setAttribute("webkitdirectory", "");
+                  element?.setAttribute("directory", "");
+                }}
+                onChange={handleFileChange}
+                accept="video/*"
+                multiple
+                className="hidden"
+              />
+              <Upload className="mb-3 size-8 text-stone-600" />
+              <p className="text-sm font-medium text-stone-300">Suelta los archivos aquí</p>
+              <p className="mt-1 text-xs text-stone-600">MP4, MOV, AVI, MKV o WebM, máximo 1 GB por archivo</p>
+              <div className="mt-5 flex gap-2">
+                <Button type="button" variant="outline" className="border-stone-700 bg-stone-900 text-stone-200 hover:bg-stone-800" onClick={() => fileInputRef.current?.click()}><Film className="size-4" />Videos</Button>
+                <Button type="button" variant="outline" className="border-stone-700 bg-stone-900 text-stone-200 hover:bg-stone-800" onClick={() => folderInputRef.current?.click()}><FolderOpen className="size-4" />Carpeta</Button>
+              </div>
             </div>
 
-            {sourceType === "upload" && fileName && (
-              <Button
-                onClick={handleSubmit}
-                disabled={isLoading || generationRequiresUpgrade}
-                className="w-full h-12 bg-white hover:bg-stone-200 text-[#0e0e10] font-medium rounded-lg text-sm transition-all"
-              >
-                {isLoading ? (
-                  <div className="flex items-center gap-2 justify-center">
-                    <Loader2 className="w-4 h-4 animate-spin" />
-                    <span>{statusMessage || "Uploading..."}</span>
-                  </div>
-                ) : (
-                  <span className="flex items-center justify-center gap-2">
-                    Upload & Extract Clips <ArrowRight className="w-4 h-4" />
-                  </span>
-                )}
+            {uploadItems.length > 0 && (
+              <div className="overflow-hidden rounded-lg border border-stone-800 bg-stone-900/30">
+                <div className="flex h-11 items-center justify-between border-b border-stone-800 px-4">
+                  <span className="flex items-center gap-2 text-sm font-medium"><ListVideo className="size-4 text-stone-500" />{uploadItems.length} videos</span>
+                  {!isLoading && <Button type="button" size="sm" variant="ghost" className="text-xs text-stone-500 hover:text-white" onClick={() => setUploadItems([])}>Limpiar</Button>}
+                </div>
+                <div className="max-h-56 divide-y divide-stone-800 overflow-y-auto">
+                  {uploadItems.map((item) => (
+                    <div key={item.id} className="flex min-h-12 items-center gap-3 px-4 py-2">
+                      {item.status === "uploading" && <Loader2 className="size-4 shrink-0 animate-spin text-amber-400" />}
+                      {item.status === "queued" && <CheckCircle2 className="size-4 shrink-0 text-emerald-400" />}
+                      {item.status === "error" && <AlertCircle className="size-4 shrink-0 text-red-400" />}
+                      {item.status === "ready" && <Film className="size-4 shrink-0 text-stone-600" />}
+                      <span className="min-w-0 flex-1">
+                        <span className="block truncate text-xs text-stone-300" title={item.relativePath}>{item.relativePath}</span>
+                        {item.error && <span className="mt-0.5 block truncate text-[10px] text-red-400" title={item.error}>{item.error}</span>}
+                      </span>
+                      <span className="shrink-0 text-[11px] text-stone-600">{(item.file.size / 1024 / 1024).toFixed(0)} MB</span>
+                      {!isLoading && item.status === "ready" && <Button type="button" size="icon" variant="ghost" className="size-7 text-stone-600 hover:text-white" title="Quitar" onClick={() => setUploadItems((current) => current.filter((entry) => entry.id !== item.id))}><X className="size-4" /></Button>}
+                    </div>
+                  ))}
+                </div>
+              </div>
+            )}
+
+            {sourceType === "upload" && uploadItems.some((item) => item.status === "ready" || item.status === "error") && (
+              <Button onClick={handleSubmit} disabled={isLoading || generationRequiresUpgrade} className="h-12 w-full rounded-lg bg-white text-sm font-medium text-[#0e0e10] hover:bg-stone-200">
+                {isLoading ? <><Loader2 className="size-4 animate-spin" />{statusMessage} · {progress}%</> : <>Añadir a la cola <Upload className="size-4" /></>}
               </Button>
+            )}
+
+            {uploadItems.some((item) => item.status === "queued") && !isLoading && (
+              <Button asChild variant="outline" className="h-11 w-full border-stone-700 bg-transparent text-stone-200"><Link href="/list">Ver cola</Link></Button>
             )}
           </div>
         </section>

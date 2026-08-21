@@ -201,6 +201,11 @@ class TranscriptAnalysis(BaseModel):
     @classmethod
     def _clean_keys(cls, data: Any) -> Any:
         if isinstance(data, dict):
+            for wrapper_key in ("parameters", "arguments", "final_result"):
+                wrapped = data.get(wrapper_key)
+                if isinstance(wrapped, dict) and "most_relevant_segments" in wrapped:
+                    data = wrapped
+                    break
             return {(k.strip() if isinstance(k, str) else k): v for k, v in data.items()}
         return data
 
@@ -843,7 +848,16 @@ async def get_most_relevant_parts_by_transcript(
 
                 duration = end_seconds - start_seconds
 
-                if duration < MIN_ACCEPTED_CLIP_SECONDS or duration > MAX_ACCEPTED_CLIP_SECONDS:
+                outside_transcript = (
+                    start_seconds < 0
+                    or start_seconds >= video_duration
+                    or end_seconds > video_duration
+                )
+                if (
+                    outside_transcript
+                    or duration < MIN_ACCEPTED_CLIP_SECONDS
+                    or duration > MAX_ACCEPTED_CLIP_SECONDS
+                ):
                     repaired_bounds = _repair_segment_bounds(
                         segment,
                         transcript_spans,

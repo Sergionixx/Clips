@@ -1,4 +1,3 @@
-@import url('https://fonts.googleapis.com/css2?family=Anton&family=Archivo+Black&family=Bangers&family=Bebas+Neue&family=Montserrat:wght@700;800;900&family=Oswald:wght@700&display=swap');
 @import "tailwindcss";
 @import "tw-animate-css";
 @import "tw-shimmer";
@@ -17,23 +16,54 @@
 
 @font-face {
   font-family: 'Anton-Regular';
-  src: local('Anton'), local('Anton-Regular');
+  src: url('/fonts/Anton-Regular.ttf') format('truetype');
+  font-display: swap;
 }
 
 @font-face {
   font-family: 'Bangers-Regular';
-  src: local('Bangers'), local('Bangers-Regular');
+  src: url('/fonts/Bangers-Regular.ttf') format('truetype');
+  font-display: swap;
 }
 
 @font-face {
-  font-family: 'Montserrat-Bold';
-  src: local('Montserrat Bold'), local('Montserrat'), local('Montserrat-Bold');
+  font-family: 'Montserrat-Variable-wght';
+  src: url('/fonts/Montserrat-Variable-wght.ttf') format('truetype');
   font-weight: bold;
+  font-display: swap;
 }
 
 @font-face {
   font-family: 'BebasNeue-Regular';
-  src: local('Bebas Neue'), local('BebasNeue-Regular');
+  src: url('/fonts/BebasNeue-Regular.ttf') format('truetype');
+  font-display: swap;
+}
+
+@font-face {
+  font-family: 'ArchivoBlack-Regular';
+  src: url('/fonts/ArchivoBlack-Regular.ttf') format('truetype');
+  font-display: swap;
+}
+
+@font-face {
+  font-family: 'BarlowCondensed-Bold';
+  src: url('/fonts/BarlowCondensed-Bold.ttf') format('truetype');
+  font-weight: 700;
+  font-display: swap;
+}
+
+@font-face {
+  font-family: 'LeagueSpartan';
+  src: url('/fonts/LeagueSpartan.ttf') format('truetype');
+  font-weight: 100 900;
+  font-display: swap;
+}
+
+@font-face {
+  font-family: 'Poppins-ExtraBold';
+  src: url('/fonts/Poppins-ExtraBold.ttf') format('truetype');
+  font-weight: 800;
+  font-display: swap;
 }
 
 
